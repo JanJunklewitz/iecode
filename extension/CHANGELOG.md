@@ -2,7 +2,7 @@
 
 All notable changes to the IECode extension. Odd minor versions (0.1.x, 0.3.x …) are pre-releases.
 
-## Unreleased
+## 0.2.24
 
 ### Build
 - **Build and Check name the cause:** a failed build reports its first root cause (e.g. a library that is not installed) in the message, a build that fails only on static analysis (on every platform that failed) says so, a failed Check shows the same notification with a link to Problems, and the IECode output lists root causes before the other errors.
