@@ -11,7 +11,7 @@
 
 import * as path from 'path';
 import { parseXml, XNode, child, escapeAttr } from '../xml';
-import { Doc, FileReader, HwLink, LinkFile, hasAncestor, linkFileSet, shortName, snapshotOf, text, toFileName, walk } from './iotree';
+import { Doc, FileReader, HwLink, LinkFile, hasAncestor, isItemNode, linkFileSet, shortName, snapshotOf, text, toFileName, walk } from './iotree';
 
 export interface IoLinkDevice {
   vendor?: string;
@@ -175,51 +175,148 @@ const BOX_CLASS: Record<string, string> = {
 /** True if `extractBox` can move a box of this BoxType into its own file. */
 export const canExtractBoxType = (boxType: string | undefined) => boxType !== undefined && boxType in BOX_CLASS;
 
+/** TcSmClass of the TcCOM objects of an IO device TwinCAT stores as <Module File="…">: the OPC UA client objects. */
+const MODULE_CLASSES = new Set(['CTComOpcUaObjDef']);
+
+/** Why `extractBox` cannot move this inline box or TcCOM object, or undefined if it can. */
+export function unsupportedItem(n: XNode): string | undefined {
+  if (n.name === 'Box') return canExtractBoxType(n.attrs.BoxType) ? undefined : `BoxType ${n.attrs.BoxType ?? '?'} is not supported`;
+  if (n.name === 'Module') return MODULE_CLASSES.has(n.attrs.TcSmClass ?? '') ? undefined : `TcSmClass ${n.attrs.TcSmClass ?? '?'} is not supported`;
+  return `${n.name} is not supported`;
+}
+
 /**
- * Moves the inline box at `offset` of `parentFile` (an .xti) into its own .xti next to it, as TwinCAT does.
- * With `prune` (the default) the parent drops the data types and images it no longer uses; turn it off to move
- * several boxes of one file by their offsets, then call `pruneUnused` once.
+ * Moves the inline box or OPC UA object at `offset` of `parentFile` (an .xti) into its own .xti next to it, as
+ * TwinCAT does. With `prune` (the default) the parent drops the data types and images it no longer uses; turn it
+ * off to move several items of one file by their offsets, then call `pruneUnused` once.
  */
 export function extractBox(parentSrc: string, parentFile: string, offset: number, prune = true): Extraction {
   const bom = parentSrc.startsWith('﻿') ? '﻿' : '';
   const src = bom ? parentSrc.slice(1) : parentSrc;
-  const root = parseXml(src).children.find(c => !c.name.startsWith('?'));
-  if (!root || root.name !== 'TcSmItem') throw new Error(`${path.basename(parentFile)} is not a TwinCAT item file (.xti).`);
-  const box = [...walk(root)].find(n => n.name === 'Box' && n.start === offset);
+  const root = itemRoot(src, parentFile);
+  const box = [...walk(root)].find(n => (n.name === 'Box' || n.name === 'Module') && n.start === offset);
   if (!box) throw new Error(`No box at offset ${offset} of ${path.basename(parentFile)}; reload and try again.`);
   if (box.attrs.File !== undefined || box.parent === root) throw new Error('The box is already stored in its own file.');
-  if (!canExtractBoxType(box.attrs.BoxType)) throw new Error(`Only EtherCAT terminals and boxes can be saved as an independent file here (BoxType ${box.attrs.BoxType ?? '?'}).`);
+  const unsupported = unsupportedItem(box);
+  if (unsupported) throw new Error(`Only EtherCAT terminals and boxes and OPC UA objects can be saved as an independent file here (${unsupported}).`);
+  const isModule = box.name === 'Module';
   const doc: Doc = { src, root };
   const nameNode = child(box, 'Name');
   const name = text(doc, nameNode);
   if (!nameNode || !name || name === '__FILENAME__') throw new Error('The box has no name.');
 
-  // Folder: one per file and per inline box on the way (see iotree addFile); the file's own box (a child of the
-  // root, named __FILENAME__) is the file itself, not a folder.
+  // Folder: one per file and per inline box or object on the way (see iotree addFile); the file's own item (a
+  // child of the root, named __FILENAME__) is the file itself, not a folder.
   const inline: string[] = [];
-  for (let a = box.parent; a && a !== root; a = a.parent) if (a.name === 'Box' && a.parent !== root) inline.unshift(text(doc, child(a, 'Name')));
+  for (let a = box.parent; a && a !== root; a = a.parent) if (isItemNode(a) && a.parent !== root) inline.unshift(text(doc, child(a, 'Name')));
   const dir = path.join(path.dirname(parentFile), path.basename(parentFile, path.extname(parentFile)), ...inline.map(toFileName));
   const fileName = toFileName(name) + '.xti';
   const eol = src.includes('\r\n') ? '\r\n' : '\n';
 
-  // The box text, moved to depth 1, named __FILENAME__, without the PortABoxInfo that stays in the parent. A name
-  // the file name cannot spell (a '/' becomes %_2F) stays written out, as TwinCAT does.
-  const lineStart = src.lastIndexOf('\n', box.start - 1) + 1;
-  const indent = /^[\t ]*/.exec(src.slice(lineStart, box.start))![0];
+  // The box text, moved to depth 1, named __FILENAME__, without the PortABoxInfo that stays in the parent.
+  const indent = indentOf(src, box);
   const ec = child(box, 'EtherCAT');
   const portInfo = ec?.attrs.PortABoxInfo;
-  const cuts: { start: number; end: number; text: string }[] = toFileName(name) === name ? [{ start: nameNode.innerStart, end: nameNode.innerEnd, text: '__FILENAME__' }] : [];
+  const cuts = fileNameCut(name, nameNode);
   if (ec && portInfo !== undefined) {
     const tag = src.slice(ec.start, ec.innerStart === ec.end ? ec.end : ec.innerStart);
     const m = /\s+PortABoxInfo="[^"]*"/.exec(tag)!;
     cuts.push({ start: ec.start + m.index, end: ec.start + m.index + m[0].length, text: '' });
   }
-  let body = src.slice(box.start, box.end);
-  for (const c of cuts.sort((a, b) => b.start - a.start)) body = body.slice(0, c.start - box.start) + c.text + body.slice(c.end - box.start);
-  const strip = indent.length > 1 ? indent.slice(1) : '';
-  if (strip) body = body.split('\n').map((l, i) => (i > 0 && l.startsWith(strip) ? l.slice(strip.length) : l)).join('\n');
+  const rootTag = src.slice(root.start, root.innerStart).replace(/\sClassName="[^"]*"/, ` ClassName="${isModule ? box.attrs.TcSmClass : BOX_CLASS[box.attrs.BoxType!]}"`);
+  const content = itemFile(src, root, isModule ? rootTag.replace(/\sSubType="[^"]*"/, '') : rootTag.replace(/\sSubType="[^"]*"/, ` SubType="${box.attrs.BoxType}"`),
+    movedBody(src, box, cuts, indent), [], eol, bom);
 
-  // Images: the ones the box uses, renumbered from 1000 in order of use.
+  const stub = isModule
+    ? `<Module File="${escapeAttr(fileName)}"/>`
+    : portInfo !== undefined
+      ? `<Box File="${escapeAttr(fileName)}" Id="${escapeAttr(box.attrs.Id ?? '')}">${eol}${indent}\t<EtherCAT PortABoxInfo="${escapeAttr(portInfo)}"/>${eol}${indent}</Box>`
+      : `<Box File="${escapeAttr(fileName)}" Id="${escapeAttr(box.attrs.Id ?? '')}"/>`;
+  const parent = src.slice(0, box.start) + stub + src.slice(box.end);
+  return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(dir, fileName), content };
+}
+
+/**
+ * Moves the inline instance of the PLC project file `parentFile` (_Config/PLC/Plc.xti) into its own .xti next to
+ * it (Plc Instance.xti), as TwinCAT does. The instance takes its data types and the links it owns along; their
+ * owner names become relative to the instance file.
+ */
+export function extractPlcInstance(parentSrc: string, parentFile: string, prune = true): Extraction {
+  const bom = parentSrc.startsWith('﻿') ? '﻿' : '';
+  const src = bom ? parentSrc.slice(1) : parentSrc;
+  const root = itemRoot(src, parentFile);
+  const project = child(root, 'Project');
+  const inst = project && child(project, 'Instance');
+  if (!inst || inst.attrs.File !== undefined) throw new Error(`${path.basename(parentFile)} has no inline PLC instance.`);
+  const doc: Doc = { src, root };
+  const nameNode = child(inst, 'Name');
+  const name = text(doc, nameNode);
+  if (!nameNode || !name || name === '__FILENAME__') throw new Error('The PLC instance has no name.');
+  const fileName = toFileName(name) + '.xti';
+  const eol = src.includes('\r\n') ? '\r\n' : '\n';
+
+  // Links: the owners named after the instance ('Plc Instance', 'Plc Instance^…') move with it.
+  const mappings = child(root, 'Mappings');
+  const owners = (mappings?.children ?? []).filter(o => o.name === 'OwnerA' && (o.attrs.Name === name || o.attrs.Name?.startsWith(name + '^')));
+  const ownerLines = owners.map(o => {
+    const rest = o.attrs.Name!.slice(name.length + 1);
+    const tag = src.slice(o.start, o.innerStart === o.end ? o.end : o.innerStart);
+    return '\t\t' + tag.replace(/\sName="[^"]*"/, rest ? ` Name="${escapeAttr(rest)}"` : '') + src.slice(o.start + tag.length, o.end);
+  });
+  const tail = ownerLines.length ? ['\t<Mappings>', ...ownerLines, '\t</Mappings>'] : [];
+  const rootTag = src.slice(root.start, root.innerStart).replace(/\sClassName="[^"]*"/, ' ClassName="CTComPlcObjDef"').replace(/\sSubType="[^"]*"/, '');
+  const content = itemFile(src, root, rootTag, movedBody(src, inst, fileNameCut(name, nameNode), indentOf(src, inst)), tail, eol, bom);
+
+  // The parent: the links leave first (they follow the instance), then the instance becomes its reference.
+  const all = (mappings?.children ?? []).filter(o => o.name === 'OwnerA');
+  if (mappings && mappings.start < inst.start && owners.length) throw new Error(`${path.basename(parentFile)}: links before the PLC project are not supported.`);
+  let parent = cutLines(src, mappings && owners.length && owners.length === all.length ? [mappings] : owners);
+  parent =parent.slice(0, inst.start) + `<Instance File="${escapeAttr(fileName)}"/>` + parent.slice(inst.end);
+  return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(path.dirname(parentFile), fileName), content };
+}
+
+function itemRoot(src: string, file: string): XNode {
+  const root = parseXml(src).children.find(c => !c.name.startsWith('?'));
+  if (!root || root.name !== 'TcSmItem') throw new Error(`${path.basename(file)} is not a TwinCAT item file (.xti).`);
+  return root;
+}
+
+const indentOf = (src: string, n: XNode) => /^[\t ]*/.exec(src.slice(src.lastIndexOf('\n', n.start - 1) + 1, n.start))![0];
+
+type Cut = { start: number; end: number; text: string };
+
+/** The name becomes __FILENAME__; a name the file name cannot spell (a '/' becomes %_2F) stays, as TwinCAT does. */
+const fileNameCut = (name: string, nameNode: XNode): Cut[] =>
+  toFileName(name) === name ? [{ start: nameNode.innerStart, end: nameNode.innerEnd, text: '__FILENAME__' }] : [];
+
+/**
+ * The text of `n` with the cuts applied, moved from its indent to depth 1. Only lines that start with a tag move:
+ * the lines of a multi-line text (a CDATA comment) stay as they are, as TwinCAT keeps them.
+ */
+function movedBody(src: string, n: XNode, cuts: Cut[], indent: string): string {
+  let body = src.slice(n.start, n.end);
+  for (const c of [...cuts].sort((a, b) => b.start - a.start)) body = body.slice(0, c.start - n.start) + c.text + body.slice(c.end - n.start);
+  const strip = indent.length > 1 ? indent.slice(1) : '';
+  if (!strip) return body;
+  let inCdata = false;
+  return body.split('\n').map((l, i) => {
+    const wasInCdata = inCdata;
+    for (let at = 0; ;) {
+      const next = inCdata ? l.indexOf(']]>', at) : l.indexOf('<![CDATA[', at);
+      if (next < 0) break;
+      inCdata = !inCdata;
+      at = next + 3;
+    }
+    return i > 0 && !wasInCdata && l.startsWith(strip) && l.slice(strip.length).trimStart().startsWith('<') ? l.slice(strip.length) : l;
+  }).join('\n');
+}
+
+/**
+ * The text of an independent item file: `rootTag`, the data types and images `body` uses from the parent, the
+ * body at depth 1 and the `tail` lines (already indented).
+ */
+function itemFile(src: string, root: XNode, rootTag: string, body: string, tail: string[], eol: string, bom: string): string {
+  // Images: the ones the item uses, renumbered from 1000 in order of use.
   const images = new Map<string, XNode>();
   for (const n of child(root, 'ImageDatas')?.children ?? []) if (n.name === 'ImageData' && n.attrs.Id) images.set(n.attrs.Id, n);
   const renumber = new Map<string, string>();
@@ -246,19 +343,11 @@ export function extractBox(parentSrc: string, parentFile: string, offset: number
   };
   for (const m of body.matchAll(GUID_REF)) { const t = types.get(m[1].toUpperCase()); if (t) visit(t); }
 
-  const rootTag = src.slice(root.start, root.innerStart)
-    .replace(/\sClassName="[^"]*"/, ` ClassName="${BOX_CLASS[box.attrs.BoxType!]}"`).replace(/\sSubType="[^"]*"/, ` SubType="${box.attrs.BoxType}"`);
   const out = ['<?xml version="1.0"?>', rootTag];
   if (used.length) out.push('\t<DataTypes>', ...used.map(t => '\t\t' + src.slice(t.start, t.end)), '\t</DataTypes>');
   if (imageLines.length) out.push('\t<ImageDatas>', ...imageLines, '\t</ImageDatas>');
-  out.push('\t' + body, '</TcSmItem>');
-  const content = bom + out.join(eol).replace(/\r?\n/g, eol) + eol;
-
-  const stub = portInfo !== undefined
-    ? `<Box File="${escapeAttr(fileName)}" Id="${escapeAttr(box.attrs.Id ?? '')}">${eol}${indent}\t<EtherCAT PortABoxInfo="${escapeAttr(portInfo)}"/>${eol}${indent}</Box>`
-    : `<Box File="${escapeAttr(fileName)}" Id="${escapeAttr(box.attrs.Id ?? '')}"/>`;
-  const parent = src.slice(0, box.start) + stub + src.slice(box.end);
-  return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(dir, fileName), content };
+  out.push('\t' + body, ...tail, '</TcSmItem>');
+  return bom + out.join(eol).replace(/\r?\n/g, eol) + eol;
 }
 
 const GUID_REF = /GUID="(\{[^"]+\})"/g;

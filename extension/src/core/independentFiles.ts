@@ -1,8 +1,8 @@
 // Independent project files of a TwinCAT system project as a whole:
 //
-// - planSaveAllIndependent moves every inline EtherCAT box of the IO device files into its own .xti, nested
-//   boxes included (a coupler's file then holds the references to its terminals' files), the way TwinCAT stores
-//   them. Unlike TwinCAT's bulk command it also moves disabled boxes.
+// - planSaveAllIndependent moves every inline EtherCAT box and OPC UA object of the IO device files, and each
+//   inline PLC instance, into its own .xti, nested items included (a coupler's file then holds the references to
+//   its terminals' files), the way TwinCAT stores them. Unlike TwinCAT's bulk command it also moves disabled boxes.
 // - findUnreferencedFiles lists the .xti files under _Config that nothing references any more (renamed or
 //   removed items, old copies), plus the .bak copies TwinCAT leaves next to them.
 //
@@ -11,8 +11,8 @@
 import * as path from 'path';
 import { promises as fs } from 'fs';
 import { parseXml, XNode, child } from '../xml';
-import { FileReader, hasAncestor, linkFileSet, text, walk } from './iotree';
-import { canExtractBoxType, extractBox, pruneUnused } from './iolinkmasters';
+import { FileReader, hasAncestor, isItemNode, linkFileSet, text, walk } from './iotree';
+import { extractBox, extractPlcInstance, pruneUnused, unsupportedItem } from './iolinkmasters';
 
 export interface FileText { file: string; text: string }
 
@@ -30,25 +30,40 @@ export interface SaveAllPlan {
 
 const key = (f: string) => path.resolve(f).toLowerCase();
 
+/**
+ * Longest .xti path TwinCAT XAE handles: MAX_PATH (259 characters) less the '.bak' copy it saves next to the file.
+ * An item with a longer path stays inline (TwinCAT refuses to save it independently too).
+ */
+export const MAX_XTI_PATH = 255;
+
+const tooLong = (file: string) => {
+  const n = path.resolve(file).length;
+  return n > MAX_XTI_PATH ? `its file path would have ${n} characters, TwinCAT handles at most ${MAX_XTI_PATH}; shorten the name` : undefined;
+};
+
 function rootOf(src: string): XNode | undefined {
   return parseXml(src.replace(/^﻿/, '')).children.find(c => !c.name.startsWith('?'));
 }
 
-/** Inline boxes of a file whose nearest box ancestor is the file's own item (or none): the next level to move. */
+/**
+ * Inline boxes and TcCOM objects of a file whose nearest such ancestor is the file's own item (or none): the next
+ * level to move.
+ */
 function topInlineBoxes(root: XNode): XNode[] {
   const out: XNode[] = [];
   for (const n of walk(root)) {
-    if (n.name !== 'Box' || n.attrs.File !== undefined || n.parent === root || hasAncestor(n, 'Mappings')) continue;
+    if (!isItemNode(n) || n.attrs.File !== undefined || n.parent === root || hasAncestor(n, 'Mappings')) continue;
     let nested = false;
-    for (let a = n.parent; a && a !== root; a = a.parent) if (a.name === 'Box' && a.parent !== root) { nested = true; break; }
+    for (let a = n.parent; a && a !== root; a = a.parent) if (isItemNode(a) && a.parent !== root) { nested = true; break; }
     if (!nested) out.push(n);
   }
   return out;
 }
 
 /**
- * Plans moving every inline box of the IO device files of `tsproj` into its own .xti. Throws if two boxes would
- * get the same file, or a box would overwrite a file that is still referenced.
+ * Plans moving every inline box and OPC UA object of the IO device files of `tsproj`, and the inline instance of
+ * each PLC project, into its own .xti. Throws if two items would get the same file, or an item would overwrite a
+ * file that is still referenced.
  */
 export async function planSaveAllIndependent(tsproj: string, read: FileReader): Promise<SaveAllPlan> {
   const warnings: string[] = [];
@@ -67,7 +82,8 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
   }
   // Devices still inline in the .tsproj stay there: moving a device needs the .tsproj rewritten.
   const project = files.find(f => key(f.path) === tsprojKey)?.doc;
-  const io = project?.root && child(project.root, 'Project') && child(child(project.root, 'Project')!, 'Io');
+  const sysProject = project?.root && child(project.root, 'Project');
+  const io = sysProject && child(sysProject, 'Io');
   for (const d of io?.children ?? []) {
     if (d.name === 'Device' && d.attrs.File === undefined) skipped.push(`${text(project!, child(d, 'Name')) || d.attrs.RemoteName || 'Device'}: device stored in the .tsproj (save it as independent file in TwinCAT first)`);
   }
@@ -82,10 +98,13 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
     let src = entry.text;
     for (const box of boxes) {
       const doc = { src: src.replace(/^﻿/, ''), root };
-      const name = text(doc, child(box, 'Name')) || `Box ${box.attrs.Id ?? '?'}`;
-      if (!canExtractBoxType(box.attrs.BoxType)) { skipped.push(`${name} in ${rel(entry.file)}: BoxType ${box.attrs.BoxType ?? '?'} is not supported`); continue; }
+      const name = text(doc, child(box, 'Name')) || `${box.name} ${box.attrs.Id ?? '?'}`;
+      const unsupported = unsupportedItem(box);
+      if (unsupported) { skipped.push(`${name} in ${rel(entry.file)}: ${unsupported}`); continue; }
       // Offsets of boxes before this one are unchanged: the boxes are handled from the end of the file.
       const x = extractBox(src, entry.file, box.start, false);
+      const long = tooLong(x.file);
+      if (long) { skipped.push(`${name} in ${rel(entry.file)}: ${long}`); continue; }
       const xk = key(x.file);
       if (texts.has(xk)) throw new Error(`Two items would be saved as ${rel(x.file)}. Rename one of them first.`);
       if (referenced.has(xk)) throw new Error(`${rel(x.file)} is already referenced by another item. Rename the box first.`);
@@ -101,6 +120,31 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
       entry.text = pruneUnused(src);
       if (!created.includes(entry)) changedKeys.add(k);
     }
+  }
+
+  // PLC projects: the instance moves next to its project file. A project still inline in the .tsproj stays.
+  const plcs = sysProject && child(sysProject, 'Plc');
+  for (const p of plcs?.children ?? []) {
+    if (p.name === 'Project' && p.attrs.File === undefined) skipped.push(`PLC project ${p.attrs.Name ?? '?'}: stored in the .tsproj (save it as independent file in TwinCAT first)`);
+  }
+  for (const f of files) {
+    const root = f.category === 'PLC' ? f.doc.root : undefined;
+    const plc = root?.name === 'TcSmItem' ? child(root, 'Project') : undefined;
+    const inst = plc && child(plc, 'Instance');
+    if (!inst || inst.attrs.File !== undefined) continue;
+    const x = extractPlcInstance(f.doc.src, f.path);
+    const long = tooLong(x.file);
+    if (long) { skipped.push(`PLC instance in ${rel(f.path)}: ${long}`); continue; }
+    const xk = key(x.file);
+    if (texts.has(xk)) throw new Error(`Two items would be saved as ${rel(x.file)}. Rename one of them first.`);
+    if (referenced.has(xk)) throw new Error(`${rel(x.file)} is already referenced by another item. Rename the PLC instance first.`);
+    if (await read(x.file) !== undefined) replaced.push(x.file);
+    const c = { file: x.file, text: x.content };
+    created.push(c);
+    texts.set(xk, c);
+    const k = key(f.path);
+    texts.set(k, { file: f.path, text: x.parent });
+    changedKeys.add(k);
   }
   const changed = [...changedKeys].map(k => texts.get(k)!);
   return { created, changed, replaced, skipped, warnings };

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, promises as fs } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { findUnreferencedFiles, planSaveAllIndependent, writeSaveAllPlan } from '../src/core/independentFiles';
+import { findUnreferencedFiles, MAX_XTI_PATH, planSaveAllIndependent, writeSaveAllPlan } from '../src/core/independentFiles';
 import { readProject, buildTree, treeToYaml } from '../src/core/iotree';
 
 const read = (f: string) => fs.readFile(f, 'utf8').catch(() => undefined);
@@ -152,6 +152,190 @@ test('save all: an unreferenced file in the way is replaced, two boxes for one f
     const twice = DEVICE.replace('<Name>Spare (EL2004)</Name>', '<Name>Inputs (EL1004)</Name>');
     writeFileSync(join(dir, '_Config', 'IO', 'Device 1 (EtherCAT).xti'), twice);
     await assert.rejects(planSaveAllIndependent(tsproj, read), /Two items would be saved as .*Inputs \(EL1004\)\.xti/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// An OPC UA client device with its server object inline: a folder object with two variables, one using a data type
+// only it needs, and a second folder object. The server object itself is the next level to move.
+const OPCUA_TSPROJ = `<?xml version="1.0"?>
+<TcSmProject>
+\t<Project>
+\t\t<Io>
+\t\t\t<Device File="Device 3 (OPC UA).xti" Id="3"/>
+\t\t</Io>
+\t\t<Plc>
+\t\t\t<Project File="Plc.xti"/>
+\t\t</Plc>
+\t</Project>
+</TcSmProject>`;
+
+const OPCUA_DEVICE = `<?xml version="1.0"?>
+<TcSmItem TcSmVersion="1.0" TcVersion="3.1.4024.66" ClassName="CTComEthDevDef" SubType="160">
+\t<DataTypes>
+\t\t<DataType>
+\t\t\t<Name GUID="{00000000-0000-0000-0000-0000000000A1}">OpcUa_ModeEnum</Name>
+\t\t</DataType>
+\t</DataTypes>
+\t<ImageDatas>
+\t\t<ImageData Id="1000">server</ImageData>
+\t\t<ImageData Id="1001">object</ImageData>
+\t\t<ImageData Id="1002">variable</ImageData>
+\t</ImageDatas>
+\t<Device Id="3" DevType="160">
+\t\t<Name>__FILENAME__</Name>
+\t\t<Module Id="#x01010030" KeepUnrestoredLinks="2" TcSmClass="CTComOpcUaObjDef">
+\t\t\t<Name>Server@Host</Name>
+\t\t\t<ImageId>1000</ImageId>
+\t\t\t<Module Id="#x01010040" KeepUnrestoredLinks="2" TcSmClass="CTComOpcUaObjDef">
+\t\t\t\t<Name>DeviceSet.Zone</Name>
+\t\t\t\t<ImageId>1001</ImageId>
+\t\t\t\t<Module Id="#x01010100" KeepUnrestoredLinks="2" TcSmClass="CTComOpcUaObjDef">
+\t\t\t\t\t<Name>DeviceSet.Zone.Mode</Name>
+\t\t\t\t\t<ImageId>1002</ImageId>
+\t\t\t\t\t<TmcDesc><Type GUID="{00000000-0000-0000-0000-0000000000A1}">OpcUa_ModeEnum</Type></TmcDesc>
+\t\t\t\t\t<Comment><![CDATA[EUInformation:
+\t\tDisplayName: l/min]]></Comment>
+\t\t\t\t</Module>
+\t\t\t\t<Module Id="#x01010110" KeepUnrestoredLinks="2" TcSmClass="CTComOpcUaObjDef">
+\t\t\t\t\t<Name>DeviceSet.Zone.Flow</Name>
+\t\t\t\t\t<ImageId>1002</ImageId>
+\t\t\t\t</Module>
+\t\t\t</Module>
+\t\t\t<Module Id="#x01010050" KeepUnrestoredLinks="2" TcSmClass="CTComOpcUaObjDef">
+\t\t\t\t<Name>Types.DataTypes</Name>
+\t\t\t\t<ImageId>1001</ImageId>
+\t\t\t</Module>
+\t\t</Module>
+\t</Device>
+</TcSmItem>
+`;
+
+// A PLC project with its instance inline; the instance owns one data type and the links of the instance.
+const PLC = `<?xml version="1.0"?>
+<TcSmItem TcSmVersion="1.0" TcVersion="3.1.4024.66" ClassName="CNestedPlcProjDef">
+\t<DataTypes>
+\t\t<DataType>
+\t\t\t<Name GUID="{00000000-0000-0000-0000-0000000000B1}">ST_Io</Name>
+\t\t</DataType>
+\t</DataTypes>
+\t<Project Name="Plc" AmsPort="851">
+\t\t<Instance Id="#x08502000" KeepUnrestoredLinks="1" TmcPath="Plc.tmc">
+\t\t\t<Name>Plc Instance</Name>
+\t\t\t<TmcDesc><Type GUID="{00000000-0000-0000-0000-0000000000B1}">ST_Io</Type></TmcDesc>
+\t\t\t<Contexts>
+\t\t\t\t<Context><Id>0</Id></Context>
+\t\t\t</Contexts>
+\t\t</Instance>
+\t</Project>
+\t<Mappings>
+\t\t<OwnerA Name="Plc Instance">
+\t\t\t<OwnerB Name="TIID^Device 3 (OPC UA)^Server@Host^DeviceSet.Zone^DeviceSet.Zone.Flow">
+\t\t\t\t<Link VarA="PlcTask Inputs^MAIN.rFlow" VarB="Inputs^Value"/>
+\t\t\t</OwnerB>
+\t\t</OwnerA>
+\t</Mappings>
+</TcSmItem>
+`;
+
+function opcUaProject(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'iecode-indep-'));
+  writeFileSync(join(dir, 'Sys.tsproj'), OPCUA_TSPROJ);
+  mkdirSync(join(dir, '_Config', 'IO'), { recursive: true });
+  mkdirSync(join(dir, '_Config', 'PLC'), { recursive: true });
+  writeFileSync(join(dir, '_Config', 'IO', 'Device 3 (OPC UA).xti'), OPCUA_DEVICE);
+  writeFileSync(join(dir, '_Config', 'PLC', 'Plc.xti'), PLC);
+  return dir;
+}
+
+test('save all: OPC UA objects move into their own files, nested ones into the folder of their parent', async () => {
+  const dir = opcUaProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    const io = join(dir, '_Config', 'IO');
+    const server = join(io, 'Device 3 (OPC UA)', 'Server@Host.xti');
+    const sub = join(io, 'Device 3 (OPC UA)', 'Server@Host');
+    const plan = await planSaveAllIndependent(tsproj, read);
+    assert.deepEqual(plan.created.map(c => c.file).filter(f => f.startsWith(io)).sort(), [
+      server,
+      join(sub, 'DeviceSet.Zone.xti'),
+      join(sub, 'DeviceSet.Zone', 'DeviceSet.Zone.Flow.xti'),
+      join(sub, 'DeviceSet.Zone', 'DeviceSet.Zone.Mode.xti'),
+      join(sub, 'Types.DataTypes.xti'),
+    ].sort());
+    assert.deepEqual(plan.skipped, []);
+    await writeSaveAllPlan(plan);
+
+    const device = readFileSync(join(io, 'Device 3 (OPC UA).xti'), 'utf8');
+    assert.match(device, /\t\t<Name>__FILENAME__<\/Name>\n\t\t<Module File="Server@Host\.xti"\/>\n\t<\/Device>/);
+    assert.ok(!device.includes('<DataTypes>') && !device.includes('<ImageDatas>'));
+
+    const serverXti = readFileSync(server, 'utf8');
+    assert.match(serverXti, /<TcSmItem TcSmVersion="1\.0" TcVersion="3\.1\.4024\.66" ClassName="CTComOpcUaObjDef">/);
+    assert.match(serverXti, /\n\t<Module Id="#x01010030" KeepUnrestoredLinks="2" TcSmClass="CTComOpcUaObjDef">\n\t\t<Name>__FILENAME__<\/Name>\n\t\t<ImageId>1000<\/ImageId>\n\t\t<Module File="DeviceSet\.Zone\.xti"\/>\n\t\t<Module File="Types\.DataTypes\.xti"\/>\n\t<\/Module>/);
+    assert.ok(serverXti.includes('<ImageData Id="1000">server</ImageData>') && !serverXti.includes('variable'));
+
+    const mode = readFileSync(join(sub, 'DeviceSet.Zone', 'DeviceSet.Zone.Mode.xti'), 'utf8');
+    assert.ok(mode.includes('OpcUa_ModeEnum</Name>'), 'the data type moved on with the variable');
+    assert.ok(mode.includes('\n\t\t<Comment><![CDATA[EUInformation:\n\t\tDisplayName: l/min]]></Comment>\n'), 'a multi-line text keeps its lines');
+    assert.ok(mode.includes('<ImageData Id="1000">variable</ImageData>') && mode.includes('<ImageId>1000</ImageId>'));
+
+    const again = await planSaveAllIndependent(tsproj, read);
+    assert.equal(again.created.length + again.changed.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: an object whose file path would be too long for TwinCAT stays inline and is listed', async () => {
+  const dir = opcUaProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    const io = join(dir, '_Config', 'IO');
+    const long = 'DeviceSet.Zone.' + 'L'.repeat(200);
+    writeFileSync(join(io, 'Device 3 (OPC UA).xti'), OPCUA_DEVICE.replace('<Name>DeviceSet.Zone.Flow</Name>', `<Name>${long}</Name>`));
+    const plan = await planSaveAllIndependent(tsproj, read);
+    assert.ok(!plan.created.some(c => c.file.includes(long)));
+    assert.equal(plan.skipped.length, 1);
+    assert.match(plan.skipped[0], new RegExp(`^${long} in .*DeviceSet\\.Zone\\.xti: its file path would have \\d+ characters, TwinCAT handles at most ${MAX_XTI_PATH}`));
+    const zone = plan.created.find(c => c.file.endsWith(join('Server@Host', 'DeviceSet.Zone.xti')))!;
+    assert.ok(zone.text.includes(`<Name>${long}</Name>`), 'the object stays inline in its parent');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: the PLC instance moves next to its project, with its data types and links', async () => {
+  const dir = opcUaProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    const plcDir = join(dir, '_Config', 'PLC');
+    const links = async () => (await readProject(tsproj, read)).links.map(l => `${l.left} <-> ${l.right}`).sort();
+    const before = await links();
+    assert.equal(before.length, 1);
+
+    const plan = await planSaveAllIndependent(tsproj, read);
+    assert.ok(plan.created.some(c => c.file === join(plcDir, 'Plc Instance.xti')));
+    assert.ok(plan.changed.some(c => c.file === join(plcDir, 'Plc.xti')));
+    await writeSaveAllPlan(plan);
+
+    assert.equal(readFileSync(join(plcDir, 'Plc.xti'), 'utf8'), `<?xml version="1.0"?>
+<TcSmItem TcSmVersion="1.0" TcVersion="3.1.4024.66" ClassName="CNestedPlcProjDef">
+\t<Project Name="Plc" AmsPort="851">
+\t\t<Instance File="Plc Instance.xti"/>
+\t</Project>
+</TcSmItem>
+`);
+    const instance = readFileSync(join(plcDir, 'Plc Instance.xti'), 'utf8');
+    assert.match(instance, /ClassName="CTComPlcObjDef">\n\t<DataTypes>\n\t\t<DataType>\n\t\t\t<Name GUID="\{00000000-0000-0000-0000-0000000000B1\}">ST_Io<\/Name>/);
+    assert.match(instance, /\n\t<Instance Id="#x08502000" KeepUnrestoredLinks="1" TmcPath="Plc\.tmc">\n\t\t<Name>__FILENAME__<\/Name>\n/);
+    assert.match(instance, /\t<\/Instance>\n\t<Mappings>\n\t\t<OwnerA>\n\t\t\t<OwnerB Name="TIID\^Device 3/);
+    assert.equal(instance.indexOf('<Mappings>'), instance.lastIndexOf('<Mappings>'));
+
+    assert.deepEqual(await links(), before);
+    const again = await planSaveAllIndependent(tsproj, read);
+    assert.equal(again.created.length + again.changed.length, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

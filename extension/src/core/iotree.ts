@@ -45,6 +45,9 @@ export const unescapeText = (s: string) =>
 export const text = (doc: Doc, n: XNode | undefined) => (n ? unescapeText(doc.src.slice(n.innerStart, n.innerEnd)).trim() : '');
 export const hasAncestor = (n: XNode, name: string) => { for (let a = n.parent; a; a = a.parent) if (a.name === name) return true; return false; };
 
+/** A box or a TcCOM object (OPC UA) of an IO device: an item whose children TwinCAT stores in a folder named after it. */
+export const isItemNode = (n: XNode) => n.name === 'Box' || (n.name === 'Module' && n.attrs.TcSmClass !== undefined);
+
 function load(src: string): Doc {
   const root = parseXml(src.replace(/^﻿/, '')).children.find(c => !c.name.startsWith('?'));
   return { src: src.replace(/^﻿/, ''), root };
@@ -92,7 +95,7 @@ async function addFile(file: string, category: string, parentItemPath: string | 
     // A file box inside inline boxes (coupler > junction > drive) lives in one subfolder per inline box.
     const inline: string[] = [];
     for (let a = el.parent; a?.parent && a.parent.name !== 'TcSmItem'; a = a.parent) {
-      if (a.name !== 'Box' || a.attrs.File !== undefined) continue;
+      if (!isItemNode(a) || a.attrs.File !== undefined) continue;
       const n = text(doc, child(a, 'Name'));
       if (n && n !== '__FILENAME__') inline.unshift(n);
     }
