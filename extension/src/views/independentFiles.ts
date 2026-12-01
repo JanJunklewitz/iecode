@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { promises as fs } from 'fs';
 import { WorkspaceState } from '../state';
-import { findUnreferencedFiles, planSaveAllIndependent, SaveAllPlan, writeSaveAllPlan } from '../core/independentFiles';
+import { findPlanConflicts, findUnreferencedFiles, planSaveAllIndependent, SaveAllPlan, writeSaveAllPlan } from '../core/independentFiles';
 
 type Project = { tsproj: string; name: string };
 
@@ -94,6 +94,13 @@ async function saveAllEverywhere(state: WorkspaceState): Promise<void> {
     }
     const dirty = dirtyAmong(todo.flatMap(p => [...p.plan.changed, ...p.plan.created].map(c => c.file)));
     if (dirty) throw new Error(`${path.basename(dirty)} has unsaved changes. Save or revert it first.`);
+    const conflicts = findPlanConflicts(todo.map(p => p.plan));
+    if (conflicts.length) {
+      vscode.window.showErrorMessage('IECode: the system projects would write the same files; nothing was saved. Save them one by one.', {
+        modal: true, detail: listed(conflicts),
+      });
+      return;
+    }
     const lines = todo.map(({ project, plan }) => `${project.name} (${vscode.workspace.asRelativePath(project.tsproj)}): ${plan.created.length} item(s)`
       + (plan.replaced.length ? `, overwrites ${plan.replaced.length} unreferenced file(s)` : '') + (plan.skipped.length ? `, leaves ${plan.skipped.length} item(s) as they are` : ''));
     const parts = [

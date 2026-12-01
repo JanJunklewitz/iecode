@@ -27,6 +27,12 @@ export interface SaveAllPlan {
   /** Inline items left alone, with the reason. */
   skipped: string[];
   warnings: string[];
+  /** The text each created and changed file had when the plan was made (undefined: no such file); see writeSaveAllPlan. */
+  expected: { file: string; text: string | undefined }[];
+  /** The system project the plan is for. */
+  tsproj: string;
+  /** Every file the references of the system project reach, found or not; see findPlanConflicts. */
+  referenced: string[];
 }
 
 const key = (f: string) => path.resolve(f).toLowerCase();
@@ -80,11 +86,18 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
   const created: FileText[] = [], replaced: string[] = [], skipped: string[] = [];
   const projectDir = path.dirname(path.resolve(tsproj));
   const rel = (f: string) => path.relative(projectDir, f);
+  // The text of every file the plan writes, as read for the plan.
+  const before = new Map<string, { file: string; text: string | undefined }>();
+  const original = async (file: string) => {
+    const t = await read(file);
+    before.set(key(file), { file, text: t });
+    return t;
+  };
 
   const tsprojKey = key(tsproj);
   for (const f of files) {
     if (f.category !== 'IO' || key(f.path) === tsprojKey) continue;
-    texts.set(key(f.path), { file: f.path, text: (await read(f.path)) ?? f.doc.src });
+    texts.set(key(f.path), { file: f.path, text: (await original(f.path)) ?? f.doc.src });
   }
   // Devices still inline in the .tsproj stay there: moving a device needs the .tsproj rewritten.
   const project = files.find(f => key(f.path) === tsprojKey)?.doc;
@@ -115,7 +128,7 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
       const xk = key(x.file);
       if (texts.has(xk)) throw new Error(`Two items would be saved as ${rel(x.file)}. Rename one of them first.`);
       if (referenced.has(xk)) throw new Error(`${rel(x.file)} is already referenced by another item. Rename the box first.`);
-      if (await read(x.file) !== undefined) replaced.push(x.file);
+      if (await original(x.file) !== undefined) replaced.push(x.file);
       const c = { file: x.file, text: x.content };
       created.push(c);
       texts.set(xk, c);
@@ -133,7 +146,7 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
   const plcs = sysProject && child(sysProject, 'Plc');
   const inlinePlcs = (plcs?.children ?? []).filter(p => p.name === 'Project' && p.attrs.File === undefined).sort((a, b) => b.start - a.start);
   if (inlinePlcs.length) {
-    const tsprojText = (await read(tsproj))!;
+    const tsprojText = (await original(tsproj))!;
     let src = tsprojText;
     for (const p of inlinePlcs) {
       const name = `PLC project ${p.attrs.Name ?? '?'}`;
@@ -158,13 +171,13 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
         if (texts.has(yk) || yk === xk) throw new Error(`Two items would be saved as ${rel(y.file)}. Rename one of them first.`);
         if (referenced.has(yk)) throw new Error(`${rel(y.file)} is already referenced by another item. Rename the PLC instance first.`);
       }
-      if (await read(x.file) !== undefined) replaced.push(x.file);
+      if (await original(x.file) !== undefined) replaced.push(x.file);
       const c = { file: x.file, text: y ? y.parent : x.content };
       created.push(c);
       texts.set(xk, c);
       src = x.parent;
       if (!y) continue;
-      if (await read(y.file) !== undefined) replaced.push(y.file);
+      if (await original(y.file) !== undefined) replaced.push(y.file);
       const ci = { file: y.file, text: y.content };
       created.push(ci);
       texts.set(key(y.file), ci);
@@ -179,7 +192,7 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
     const plc = root?.name === 'TcSmItem' ? child(root, 'Project') : undefined;
     const inst = plc && child(plc, 'Instance');
     if (!inst || inst.attrs.File !== undefined) continue;
-    const raw = (await read(f.path)) ?? f.doc.src;
+    const raw = (await original(f.path)) ?? f.doc.src;
     const x = attempt(() => extractPlcInstance(raw, f.path));
     if (typeof x === 'string') { skipped.push(`PLC instance in ${rel(f.path)}: ${x}`); continue; }
     const long = tooLong(x.file);
@@ -187,7 +200,7 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
     const xk = key(x.file);
     if (texts.has(xk)) throw new Error(`Two items would be saved as ${rel(x.file)}. Rename one of them first.`);
     if (referenced.has(xk)) throw new Error(`${rel(x.file)} is already referenced by another item. Rename the PLC instance first.`);
-    if (await read(x.file) !== undefined) replaced.push(x.file);
+    if (await original(x.file) !== undefined) replaced.push(x.file);
     const c = { file: x.file, text: x.content };
     created.push(c);
     texts.set(xk, c);
@@ -208,7 +221,7 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
     const ncNode = root?.name === 'TcSmItem' ? child(root, 'NC') : undefined;
     if (!root || !ncNode) continue;
     const axes = ncNode.children.filter(a => a.name === 'Axis' && a.attrs.File === undefined).sort((a, b) => b.start - a.start);
-    const raw = (await read(f.path)) ?? f.doc.src;
+    const raw = (await original(f.path)) ?? f.doc.src;
     let src = raw;
     for (const axis of axes) {
       const name = text({ src: src.replace(/^﻿/, ''), root }, child(axis, 'Name')) || `Axis ${axis.attrs.Id ?? '?'}`;
@@ -221,7 +234,7 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
       const xk = key(x.file);
       if (texts.has(xk)) throw new Error(`Two items would be saved as ${rel(x.file)}. Rename one of them first.`);
       if (referenced.has(xk)) throw new Error(`${rel(x.file)} is already referenced by another item. Rename the axis first.`);
-      if (await read(x.file) !== undefined) replaced.push(x.file);
+      if (await original(x.file) !== undefined) replaced.push(x.file);
       const c = { file: x.file, text: x.content };
       created.push(c);
       texts.set(xk, c);
@@ -235,16 +248,65 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
     }
   }
   const changed = [...changedKeys].map(k => texts.get(k)!);
-  return { created, changed, replaced, skipped, warnings };
+  const expected = [...created, ...changed].map(c => before.get(key(c.file)) ?? { file: c.file, text: undefined });
+  return { created, changed, replaced, skipped, warnings, expected, tsproj: path.resolve(tsproj), referenced: files.map(f => f.path) };
 }
 
-/** Writes a plan: the new files first, so a failed write leaves every item in its old place. */
+/** A file's text, undefined if it does not exist. */
+async function current(file: string): Promise<string | undefined> {
+  try { return await fs.readFile(file, 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw e; }
+}
+
+/**
+ * Writes a plan. Refuses if a file it writes no longer has the text the plan was made from. Every file goes to a
+ * temporary file next to it first and then replaces its target, the new files before the changed ones: a failed
+ * write leaves no file cut short and every item in its old place.
+ */
 export async function writeSaveAllPlan(plan: SaveAllPlan): Promise<void> {
-  for (const c of plan.created) {
-    await fs.mkdir(path.dirname(c.file), { recursive: true });
-    await fs.writeFile(c.file, c.text, 'utf8');
+  for (const e of plan.expected) {
+    if (await current(e.file) !== e.text) throw new Error(`${e.file} changed since the plan was made; run the command again.`);
   }
-  for (const c of plan.changed) await fs.writeFile(c.file, c.text, 'utf8');
+  const staged: { tmp: string; file: string }[] = [];
+  const done: string[] = [];
+  try {
+    for (const c of [...plan.created, ...plan.changed]) {
+      await fs.mkdir(path.dirname(c.file), { recursive: true });
+      const tmp = path.join(path.dirname(c.file), `.${path.basename(c.file)}.${process.pid}-${staged.length}.iecode-tmp`);
+      staged.push({ tmp, file: c.file });
+      await fs.writeFile(tmp, c.text, 'utf8');
+    }
+    for (const s of staged) {
+      await fs.rename(s.tmp, s.file);
+      done.push(s.file);
+    }
+  } catch (e) {
+    const partly = done.length ? ` Already written: ${done.join(', ')}.` : ' Nothing was written.';
+    throw new Error(`${(e as Error).message}${partly}`);
+  } finally {
+    for (const s of staged) await fs.rm(s.tmp, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Conflicts between the plans of several system projects written together: a file more than one plan writes
+ * (compared case-insensitively), and a file one plan creates that another project references.
+ */
+export function findPlanConflicts(plans: SaveAllPlan[]): string[] {
+  const out = new Set<string>();
+  const writers = new Map<string, SaveAllPlan>();
+  for (const p of plans) for (const c of [...p.created, ...p.changed]) {
+    const other = writers.get(key(c.file));
+    if (other && other !== p) out.add(`${c.file}: written by both ${other.tsproj} and ${p.tsproj}`);
+    else writers.set(key(c.file), p);
+  }
+  for (const p of plans) {
+    const refs = new Set(p.referenced.map(key));
+    for (const q of plans) {
+      if (q === p) continue;
+      for (const c of q.created) if (refs.has(key(c.file))) out.add(`${c.file}: created by ${q.tsproj}, but ${p.tsproj} references it`);
+    }
+  }
+  return [...out];
 }
 
 async function* filesBelow(dir: string): AsyncGenerator<string> {

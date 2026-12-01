@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, promises as fs } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { findUnreferencedFiles, MAX_XTI_PATH, planSaveAllIndependent, writeSaveAllPlan } from '../src/core/independentFiles';
+import { findPlanConflicts, findUnreferencedFiles, MAX_XTI_PATH, planSaveAllIndependent, writeSaveAllPlan } from '../src/core/independentFiles';
 import { readProject, buildTree, treeToYaml } from '../src/core/iotree';
 
 const read = (f: string) => fs.readFile(f, 'utf8').catch(() => undefined);
@@ -747,6 +747,64 @@ test('save all: a PLC project in the .tsproj whose instance cannot move stays th
     assert.deepEqual(plan.created, []);
     assert.deepEqual(plan.changed, []);
     assert.match(plan.skipped.join('\n'), /^PLC project Plc2: its instance cannot move \(it has no name\)$/m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: a file changed after the plan was made stops the write before anything is written', async () => {
+  const dir = ncProject();
+  try {
+    const nc = join(dir, '_Config', 'NC', 'NC.xti');
+    const plan = await planSaveAllIndependent(join(dir, 'Sys.tsproj'), read);
+    const edited = NC_XTI.replace('<Name>Axis C</Name>', '<Name>Axis C2</Name>');
+    writeFileSync(nc, edited);
+    await assert.rejects(writeSaveAllPlan(plan), /NC\.xti changed since the plan was made; run the command again\./);
+    assert.equal(readFileSync(nc, 'utf8'), edited);
+    assert.ok(!existsSync(join(dir, '_Config', 'NC', 'Axes')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: a file created after the plan was made in the place of a new one stops the write', async () => {
+  const dir = ncProject();
+  try {
+    const plan = await planSaveAllIndependent(join(dir, 'Sys.tsproj'), read);
+    mkdirSync(join(dir, '_Config', 'NC', 'Axes'));
+    writeFileSync(join(dir, '_Config', 'NC', 'Axes', 'Axis A.xti'), 'x');
+    await assert.rejects(writeSaveAllPlan(plan), /Axis A\.xti changed since the plan was made/);
+    assert.equal(readFileSync(join(dir, '_Config', 'NC', 'NC.xti'), 'utf8'), NC_XTI);
+    assert.ok(!existsSync(join(dir, '_Config', 'NC', 'Axes', 'Axis B.xti')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: a write leaves no temporary files behind', async () => {
+  const dir = plcProject();
+  try {
+    await writeSaveAllPlan(await planSaveAllIndependent(join(dir, 'Sys.tsproj'), read));
+    const all = (await fs.readdir(dir, { recursive: true, withFileTypes: true })).filter(e => e.isFile()).map(e => e.name).sort();
+    assert.deepEqual(all, ['Plc2 Instance.xti', 'Plc2.xti', 'Sys.tsproj']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: plans of several system projects that write or reference the same file conflict', async () => {
+  const dir = plcProject();
+  try {
+    const a = join(dir, 'Sys.tsproj'), b = join(dir, 'Sys2.tsproj'), c = join(dir, 'Sys3.tsproj');
+    writeFileSync(b, PLC_TSPROJ);
+    writeFileSync(c, PLC_TSPROJ.replace(/\t\t\t<Project Name="Plc2"[\s\S]*?<\/Project>\n/, '\t\t\t<Project File="PLC2.xti"/>\n'));
+    const [pa, pb, pc] = await Promise.all([a, b, c].map(t => planSaveAllIndependent(t, read)));
+    const plc = join(dir, '_Config', 'PLC', 'Plc2.xti');
+    assert.deepEqual(findPlanConflicts([pa]), []);
+    assert.deepEqual(findPlanConflicts([pa, pc]), [`${plc}: created by ${a}, but ${c} references it`]);
+    const both = findPlanConflicts([pa, pb]);
+    assert.ok(both.includes(`${plc}: written by both ${a} and ${b}`));
+    assert.ok(both.includes(`${join(dir, '_Config', 'Plc2', 'Plc2 Instance.xti')}: written by both ${a} and ${b}`));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
