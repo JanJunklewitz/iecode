@@ -845,3 +845,60 @@ test('save all: data types referenced with spaces around GUID = are copied and k
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// The layout the first version of save all wrote: the instance of Plc2 next to its project file in _Config/PLC.
+const LEGACY_PLC2 = `<?xml version="1.0"?>
+<TcSmItem TcSmVersion="1.0" TcVersion="3.1.4024.66" ClassName="CNestedPlcProjDef">
+\t<Project Name="Plc2" AmsPort="852">
+\t\t<Instance File="Plc2 Instance.xti"/>
+\t</Project>
+</TcSmItem>
+`;
+const legacyInstance = (variable: string) => `<?xml version="1.0"?>
+<TcSmItem TcSmVersion="1.0" TcVersion="3.1.4024.66" ClassName="CTComPlcObjDef">
+\t<Instance Id="#x08502000" TmcPath="Plc2.tmc">
+\t\t<Name>__FILENAME__</Name>
+\t</Instance>
+\t<Mappings>
+\t\t<OwnerA>
+\t\t\t<OwnerB Name="TIID^Device 3 (OPC UA)^Server@Host^DeviceSet.Zone^DeviceSet.Zone.Flow">
+\t\t\t\t<Link VarA="PlcTask Inputs^${variable}" VarB="Inputs^Value"/>
+\t\t\t</OwnerB>
+\t\t</OwnerA>
+\t</Mappings>
+</TcSmItem>
+`;
+
+test('links: a PLC instance next to its project file (old layout) is read with a warning', async () => {
+  const dir = opcUaProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    writeFileSync(tsproj, OPCUA_TSPROJ.replace('<Project File="Plc.xti"/>', '<Project File="Plc2.xti"/>'));
+    writeFileSync(join(dir, '_Config', 'PLC', 'Plc2.xti'), LEGACY_PLC2);
+    writeFileSync(join(dir, '_Config', 'PLC', 'Plc2 Instance.xti'), legacyInstance('MAIN.rOld'));
+    let s = await readProject(tsproj, read);
+    assert.deepEqual(s.links.map(l => l.left), ['TIPC^Plc2^Plc2 Instance^PlcTask Inputs^MAIN.rOld']);
+    assert.ok(s.warnings.includes(`PLC instance ${join('_Config', 'PLC', 'Plc2 Instance.xti')} found next to its project file; TwinCAT expects it in ${join('_Config', 'Plc2')}`), s.warnings.join('\n'));
+    assert.ok(!s.warnings.some(w => w.startsWith('Referenced file not found')));
+
+    mkdirSync(join(dir, '_Config', 'Plc2'));
+    writeFileSync(join(dir, '_Config', 'Plc2', 'Plc2 Instance.xti'), legacyInstance('MAIN.rNew'));
+    s = await readProject(tsproj, read);
+    assert.deepEqual(s.links.map(l => l.left), ['TIPC^Plc2^Plc2 Instance^PlcTask Inputs^MAIN.rNew']);
+    assert.ok(s.warnings.some(w => w.startsWith(`PLC instance ${join('_Config', 'PLC', 'Plc2 Instance.xti')} is ignored`)), s.warnings.join('\n'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: a file a missing reference names is not taken by another item', async () => {
+  const dir = plcProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    rmSync(join(dir, '_Config', 'PLC', 'Plc2.xti'));
+    writeFileSync(tsproj, PLC_TSPROJ.replace('\t\t<Plc>\n', '\t\t<Plc>\n\t\t\t<Project File="Plc2.xti"/>\n'));
+    await assert.rejects(planSaveAllIndependent(tsproj, read), /Plc2\.xti is already referenced by another item\. Rename the PLC project first/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

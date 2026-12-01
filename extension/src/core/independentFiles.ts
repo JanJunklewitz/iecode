@@ -79,8 +79,10 @@ function topInlineBoxes(root: XNode): XNode[] {
  */
 export async function planSaveAllIndependent(tsproj: string, read: FileReader): Promise<SaveAllPlan> {
   const warnings: string[] = [];
-  const files = await linkFileSet(tsproj, read, warnings);
-  const referenced = new Set(files.map(f => key(f.path)));
+  // Referenced files reserve their path even when missing: an item saved there would take over the reference.
+  const missing: string[] = [];
+  const files = await linkFileSet(tsproj, read, warnings, missing);
+  const referenced = new Set([...files.map(f => key(f.path)), ...missing.map(key)]);
   const texts = new Map<string, FileText>();
   const changedKeys = new Set<string>();
   const created: FileText[] = [], replaced: string[] = [], skipped: string[] = [];
@@ -249,7 +251,7 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
   }
   const changed = [...changedKeys].map(k => texts.get(k)!);
   const expected = [...created, ...changed].map(c => before.get(key(c.file)) ?? { file: c.file, text: undefined });
-  return { created, changed, replaced, skipped, warnings, expected, tsproj: path.resolve(tsproj), referenced: files.map(f => f.path) };
+  return { created, changed, replaced, skipped, warnings, expected, tsproj: path.resolve(tsproj), referenced: [...files.map(f => f.path), ...missing] };
 }
 
 /** A file's text, undefined if it does not exist. */
