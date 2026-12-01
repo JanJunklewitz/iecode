@@ -138,8 +138,11 @@ export async function linkFileSet(tsproj: string, read: FileReader, warnings: st
   return ctx.files;
 }
 
+/** An owner name that starts with its tree (TIID^, TIPC^ …); any other is relative to the item of its file. */
+export const isAbsoluteOwner = (raw: string) => /^TI[A-Z]+\^/.test(raw);
+
 function resolveOwner(raw: string, itemPath: string | undefined): string {
-  if (/^TI[A-Z]+\^/.test(raw) || !itemPath) return raw;
+  if (isAbsoluteOwner(raw) || !itemPath) return raw;
   return raw === '' ? itemPath : `${itemPath}^${raw}`;
 }
 const joinSide = (owner: string, v: string) => (owner ? `${owner}^${v}` : v);

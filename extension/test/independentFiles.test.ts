@@ -809,3 +809,39 @@ test('save all: plans of several system projects that write or reference the sam
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('save all: an axis linked to a relative owner stays inline and is listed', async () => {
+  const dir = ncProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    const nc = join(dir, '_Config', 'NC', 'NC.xti');
+    writeFileSync(nc, NC_XTI.replace('<OwnerB Name="TIID^Device 4 (Inline)">\n\t\t\t\t<Link VarA="Enc^In" VarB="Inputs^A"/>', '<OwnerB Name="Axes^Axis B">\n\t\t\t\t<Link VarA="Enc^In" VarB="Enc^Out"/>'));
+    const links = async () => (await readProject(tsproj, read)).links.map(l => `${l.left} <-> ${l.right}`).sort();
+    const before = await links();
+    assert.ok(before.includes('TINC^NcTask^Axes^Axis A^Enc^In <-> TINC^NcTask^Axes^Axis B^Enc^Out'));
+
+    const plan = await planSaveAllIndependent(tsproj, read);
+    assert.deepEqual(plan.created.map(c => c.file), [join(dir, '_Config', 'NC', 'Axes', 'Axis B.xti')]);
+    assert.match(plan.skipped.join('\n'), /^Axis A in .*NC\.xti: links to a relative owner \(Axes\^Axis B\), not supported$/m);
+    await writeSaveAllPlan(plan);
+    assert.ok(readFileSync(nc, 'utf8').includes('<OwnerA Name="Axes^Axis A">\n\t\t\t<OwnerB Name="Axes^Axis B">'));
+    assert.deepEqual(await links(), before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: data types referenced with spaces around GUID = are copied and kept', async () => {
+  const dir = ncProject();
+  try {
+    const nc = join(dir, '_Config', 'NC', 'NC.xti');
+    writeFileSync(nc, NC_XTI
+      .replace('<Name>Axis B</Name>\n\t\t\t<Vars><Type GUID="{', '<Name>Axis B</Name>\n\t\t\t<Vars><Type GUID ="{')
+      .replace('<Name>Axis C</Name>\n\t\t\t<Vars>', '<Name>Axis C</Name>\n\t\t\t<Vars><Type GUID = "{00000000-0000-0000-0000-0000000000E2}">ST_OnlyA</Type>'));
+    await writeSaveAllPlan(await planSaveAllIndependent(join(dir, 'Sys.tsproj'), read));
+    assert.ok(readFileSync(nc, 'utf8').includes('ST_OnlyA</Name>'), 'the inline axis still uses the type');
+    assert.ok(readFileSync(join(dir, '_Config', 'NC', 'Axes', 'Axis B.xti'), 'utf8').includes('ST_Enc</Name>'), 'the moved axis takes the type along');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

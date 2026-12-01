@@ -11,7 +11,7 @@
 
 import * as path from 'path';
 import { parseXml, XNode, child, escapeAttr } from '../xml';
-import { Doc, FileReader, HwLink, LinkFile, hasAncestor, isItemNode, linkFileSet, plcInstanceDir, shortName, snapshotOf, text, toFileName, walk } from './iotree';
+import { Doc, FileReader, HwLink, LinkFile, hasAncestor, isAbsoluteOwner, isItemNode, linkFileSet, plcInstanceDir, shortName, snapshotOf, text, toFileName, walk } from './iotree';
 
 export interface IoLinkDevice {
   vendor?: string;
@@ -263,6 +263,7 @@ export function extractPlcInstance(parentSrc: string, parentFile: string, prune 
   // Links: the owners named after the instance ('Plc Instance', 'Plc Instance^…') move with it.
   const mappings = child(root, 'Mappings');
   const owners = (mappings?.children ?? []).filter(o => o.name === 'OwnerA' && (o.attrs.Name === name || o.attrs.Name?.startsWith(name + '^')));
+  onlyAbsoluteOwnersB(owners);
   const ownerLines = owners.map(o => {
     const rest = o.attrs.Name!.slice(name.length + 1);
     const tag = src.slice(o.start, o.innerStart === o.end ? o.end : o.innerStart);
@@ -300,6 +301,7 @@ export function extractPlcProject(tsprojSrc: string, tsprojFile: string, offset:
   const prefix = `TIPC^${name}^`;
   const mappings = child(root, 'Mappings');
   const owners = (mappings?.children ?? []).filter(o => o.name === 'OwnerA' && o.attrs.Name?.startsWith(prefix));
+  onlyAbsoluteOwnersB(owners);
   const ownerLines = owners.map(o => {
     const tag = src.slice(o.start, o.innerStart === o.end ? o.end : o.innerStart);
     return '\t\t' + tag.replace(/\sName="[^"]*"/, () => ` Name="${escapeAttr(o.attrs.Name!.slice(prefix.length))}"`) + src.slice(o.start + tag.length, o.end);
@@ -340,6 +342,7 @@ export function extractNcAxis(ncSrc: string, ncFile: string, offset: number, pru
   const prefix = `Axes^${name}`;
   const mappings = child(root, 'Mappings');
   const owners = (mappings?.children ?? []).filter(o => o.name === 'OwnerA' && (o.attrs.Name === prefix || o.attrs.Name?.startsWith(prefix + '^')));
+  onlyAbsoluteOwnersB(owners);
   const ownerLines = owners.map(o => {
     const rest = o.attrs.Name!.slice(prefix.length + 1);
     const tag = src.slice(o.start, o.innerStart === o.end ? o.end : o.innerStart);
@@ -354,6 +357,18 @@ export function extractNcAxis(ncSrc: string, ncFile: string, offset: number, pru
   let parent = cutLines(src, mappings && owners.length && owners.length === mappings.children.length ? [mappings] : owners);
   parent = parent.slice(0, axis.start) + `<Axis File="${escapeAttr(fileName)}" Id="${escapeAttr(axis.attrs.Id ?? '')}"/>` + parent.slice(axis.end);
   return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(path.dirname(ncFile), 'Axes', fileName), content };
+}
+
+/**
+ * The owners that move with an item get names relative to its file. An <OwnerB> relative to the old file would then
+ * be read relative to the new one and name another item, so such links keep the item where it is.
+ */
+function onlyAbsoluteOwnersB(owners: XNode[]): void {
+  for (const o of owners) for (const b of o.children) {
+    if (b.name !== 'OwnerB' || isAbsoluteOwner(b.attrs.Name ?? '')) continue;
+    const name = b.attrs.Name ?? '';
+    throw new NotMovableError(`The item links to a relative owner (${name}); moving it is not supported.`, `links to a relative owner (${name}), not supported`);
+  }
 }
 
 function itemRoot(src: string, file: string): XNode {
@@ -431,7 +446,8 @@ function itemFile(src: string, root: XNode, rootTag: string, body: string, tail:
   return bom + out.join(eol).replace(/\r?\n/g, eol) + eol;
 }
 
-const GUID_REF = /GUID="(\{[^"]+\})"/g;
+/** A reference to a data type; XML allows spaces around the '='. */
+const GUID_REF = /GUID\s*=\s*"(\{[^"]+\})"/g;
 
 function typesByGuid(root: XNode): Map<string, XNode> {
   const types = new Map<string, XNode>();
