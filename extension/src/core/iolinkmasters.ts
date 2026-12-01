@@ -237,8 +237,18 @@ export function extractBox(parentSrc: string, parentFile: string, offset: number
 }
 
 /**
- * Moves the inline instance of the PLC project file `parentFile` (_Config/PLC/Plc.xti) into its own .xti next to
- * it (Plc Instance.xti), as TwinCAT does. The instance takes its data types and the links it owns along; their
+ * The folder of a PLC instance file: TwinCAT keeps it under _Config/<project name>, which is the folder of the
+ * project file (_Config/PLC/Plc.xti) only when the project is named like it.
+ */
+export function plcInstanceDir(projectFile: string, projectName: string): string {
+  const dir = path.dirname(projectFile);
+  const name = toFileName(projectName);
+  return path.basename(dir).toLowerCase() === name.toLowerCase() ? dir : path.join(path.dirname(dir), name);
+}
+
+/**
+ * Moves the inline instance of the PLC project file `parentFile` (_Config/PLC/Plc.xti) into its own .xti in
+ * _Config/<project name> (Plc Instance.xti), as TwinCAT does. The instance takes its data types and the links it owns along; their
  * owner names become relative to the instance file.
  */
 export function extractPlcInstance(parentSrc: string, parentFile: string, prune = true): Extraction {
@@ -272,7 +282,7 @@ export function extractPlcInstance(parentSrc: string, parentFile: string, prune 
   if (mappings && mappings.start < inst.start && owners.length) throw new Error(`${path.basename(parentFile)}: links before the PLC project are not supported.`);
   let parent = cutLines(src, mappings && owners.length && owners.length === all.length ? [mappings] : owners);
   parent =parent.slice(0, inst.start) + `<Instance File="${escapeAttr(fileName)}"/>` + parent.slice(inst.end);
-  return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(path.dirname(parentFile), fileName), content };
+  return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(plcInstanceDir(parentFile, project.attrs.Name ?? path.basename(parentFile, path.extname(parentFile))), fileName), content };
 }
 
 function itemRoot(src: string, file: string): XNode {

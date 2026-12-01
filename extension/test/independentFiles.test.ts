@@ -341,6 +341,28 @@ test('save all: the PLC instance moves next to its project, with its data types 
   }
 });
 
+test('save all: the instance of a project named unlike its folder goes to _Config/<project>', async () => {
+  const dir = opcUaProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    rmSync(join(dir, '_Config', 'PLC', 'Plc.xti'));
+    writeFileSync(tsproj, OPCUA_TSPROJ.replace('<Project File="Plc.xti"/>', '<Project File="Plc2.xti"/>'));
+    writeFileSync(join(dir, '_Config', 'PLC', 'Plc2.xti'), PLC.replace('Project Name="Plc"', 'Project Name="Plc2"').replace(/Plc Instance/g, 'Plc2 Instance'));
+    const links = async () => (await readProject(tsproj, read)).links.map(l => `${l.left} <-> ${l.right}`).sort();
+    const before = await links();
+    assert.equal(before.length, 1);
+
+    const plan = await planSaveAllIndependent(tsproj, read);
+    assert.ok(plan.created.some(c => c.file === join(dir, '_Config', 'Plc2', 'Plc2 Instance.xti')));
+    await writeSaveAllPlan(plan);
+
+    assert.deepEqual(await links(), before);
+    assert.equal((await planSaveAllIndependent(tsproj, read)).created.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('unreferenced files: stale .xti and .bak listed, referenced and named files kept', async () => {
   const dir = project();
   try {

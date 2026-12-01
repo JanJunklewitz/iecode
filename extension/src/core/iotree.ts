@@ -11,6 +11,7 @@
 
 import * as path from 'path';
 import { parseXml, XNode, child } from '../xml';
+import { plcInstanceDir } from './iolinkmasters';
 
 /** Reads a file (working copy or a commit); undefined if it doesn't exist. */
 export type FileReader = (file: string) => Promise<string | undefined>;
@@ -105,8 +106,8 @@ async function addFile(file: string, category: string, parentItemPath: string | 
       dir = path.join(path.dirname(full), 'Axes');
       inline.unshift('Axes');
     }
-    // A PLC project keeps its instance file next to itself (_Config/PLC/Plc Instance.xti).
-    if (category === 'PLC' && el.name === 'Instance') dir = path.dirname(full);
+    // A PLC project keeps its instance file in the folder named after it (_Config/Plc/Plc Instance.xti).
+    if (category === 'PLC' && el.name === 'Instance') dir = plcInstanceDir(full, (doc.root && child(doc.root, 'Project')?.attrs.Name) ?? name);
     await addFile(path.join(dir, el.attrs.File), category, [itemPath, ...inline].join('^'), ctx);
   }
 }
