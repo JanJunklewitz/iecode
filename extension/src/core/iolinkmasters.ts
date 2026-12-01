@@ -278,9 +278,8 @@ export function extractPlcInstance(parentSrc: string, parentFile: string, prune 
   const content = itemFile(src, root, rootTag, movedBody(src, inst, fileNameCut(name, nameNode), indentOf(src, inst)), tail, eol, bom);
 
   // The parent: the links leave first (they follow the instance), then the instance becomes its reference.
-  const all = (mappings?.children ?? []).filter(o => o.name === 'OwnerA');
   if (mappings && mappings.start < inst.start && owners.length) throw new Error(`${path.basename(parentFile)}: links before the PLC project are not supported.`);
-  let parent = cutLines(src, mappings && owners.length && owners.length === all.length ? [mappings] : owners);
+  let parent = cutLines(src, mappings && owners.length && owners.length === mappings.children.length ? [mappings] : owners);
   parent =parent.slice(0, inst.start) + `<Instance File="${escapeAttr(fileName)}"/>` + parent.slice(inst.end);
   return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(plcInstanceDir(parentFile, project.attrs.Name ?? path.basename(parentFile, path.extname(parentFile))), fileName), content };
 }
@@ -316,9 +315,8 @@ export function extractPlcProject(tsprojSrc: string, tsprojFile: string, offset:
   const content = itemFile(src, root, rootTag, movedBody(src, project, [], indentOf(src, project)), tail, eol, bom);
 
   // The .tsproj: the links leave first (they follow the project), then the project becomes its reference.
-  const all = (mappings?.children ?? []).filter(o => o.name === 'OwnerA');
   if (mappings && mappings.start < project.start && owners.length) throw new Error(`${path.basename(tsprojFile)}: links before the PLC project are not supported.`);
-  let parent = cutLines(src, mappings && owners.length && owners.length === all.length ? [mappings] : owners);
+  let parent = cutLines(src, mappings && owners.length && owners.length === mappings.children.length ? [mappings] : owners);
   parent = parent.slice(0, project.start) + `<Project File="${escapeAttr(fileName)}"/>` + parent.slice(project.end);
   return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(path.dirname(tsprojFile), '_Config', 'PLC', fileName), content };
 }
@@ -357,9 +355,8 @@ export function extractNcAxis(ncSrc: string, ncFile: string, offset: number, pru
   const content = itemFile(src, root, rootTag, movedBody(src, axis, fileNameCut(name, nameNode), indentOf(src, axis)), tail, eol, bom);
 
   // The NC file: the links leave first (they follow the axis), then the axis becomes its reference.
-  const all = (mappings?.children ?? []).filter(o => o.name === 'OwnerA');
   if (mappings && mappings.start < axis.start && owners.length) throw new Error(`${path.basename(ncFile)}: links before the axes are not supported.`);
-  let parent = cutLines(src, mappings && owners.length && owners.length === all.length ? [mappings] : owners);
+  let parent = cutLines(src, mappings && owners.length && owners.length === mappings.children.length ? [mappings] : owners);
   parent = parent.slice(0, axis.start) + `<Axis File="${escapeAttr(fileName)}" Id="${escapeAttr(axis.attrs.Id ?? '')}"/>` + parent.slice(axis.end);
   return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(path.dirname(ncFile), 'Axes', fileName), content };
 }

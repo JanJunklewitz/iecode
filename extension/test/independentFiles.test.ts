@@ -613,3 +613,73 @@ test('unreferenced files: stale .xti and .bak listed, referenced and named files
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+const MAPPING_INFO_TSPROJ = `<?xml version="1.0"?>
+${PLC_TSPROJ_ROOT}
+\t<Project>
+\t\t<Plc>
+\t\t\t<Project Name="Plc" AmsPort="851">
+\t\t\t\t<Instance Id="#x08501000" TmcPath="..\Plc.tmc">
+\t\t\t\t\t<Name>Plc Instance</Name>
+\t\t\t\t</Instance>
+\t\t\t</Project>
+\t\t\t<Project Name="Plc2" AmsPort="852">
+\t\t\t\t<Instance Id="#x08502000" TmcPath="..\Plc2.tmc">
+\t\t\t\t\t<Name>Plc2 Instance</Name>
+\t\t\t\t</Instance>
+\t\t\t</Project>
+\t\t</Plc>
+\t</Project>
+\t<Mappings>
+\t\t<MappingInfo Identifier="{00000000-0000-0000-0000-0000000000A1}" Id="#x02030010"/>
+\t\t<MappingInfo Identifier="{00000000-0000-0000-0000-0000000000A2}" Id="#x02030020"/>
+\t\t<OwnerA Name="TIPC^Plc^Plc Instance">
+\t\t\t<OwnerB Name="TIPC^Plc2^Plc2 Instance">
+\t\t\t\t<Link VarA="PlcTask Outputs^Out" VarB="PlcTask Inputs^In"/>
+\t\t\t</OwnerB>
+\t\t</OwnerA>
+\t\t<OwnerA Name="TIPC^Plc2^Plc2 Instance">
+\t\t\t<OwnerB Name="TIPC^Plc^Plc Instance">
+\t\t\t\t<Link VarA="PlcTask Outputs^Out" VarB="PlcTask Inputs^In"/>
+\t\t\t</OwnerB>
+\t\t</OwnerA>
+\t</Mappings>
+</TcSmProject>
+`;
+
+test('save all: MappingInfo entries stay in the .tsproj when every link owner moves with its PLC project', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'iecode-indep-'));
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    writeFileSync(tsproj, MAPPING_INFO_TSPROJ);
+    const links = async () => (await readProject(tsproj, read)).links.map(l => `${l.left} <-> ${l.right}`).sort();
+    const before = await links();
+    assert.equal(before.length, 2);
+
+    const plan = await planSaveAllIndependent(tsproj, read);
+    await writeSaveAllPlan(plan);
+
+    const ts = readFileSync(tsproj, 'utf8');
+    assert.ok(existsSync(join(dir, '_Config', 'PLC', 'Plc.xti')) && existsSync(join(dir, '_Config', 'PLC', 'Plc2.xti')));
+    assert.match(ts, /\t<Mappings>\n\t\t<MappingInfo Identifier="\{00000000-0000-0000-0000-0000000000A1\}" Id="#x02030010"\/>\n\t\t<MappingInfo Identifier="\{00000000-0000-0000-0000-0000000000A2\}" Id="#x02030020"\/>\n\t<\/Mappings>/);
+    assert.ok(!ts.includes('TIPC^'));
+    assert.deepEqual(await links(), before);
+    assert.equal((await planSaveAllIndependent(tsproj, read)).created.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: a MappingInfo stays in NC.xti when every axis link owner moves', async () => {
+  const dir = ncProject();
+  try {
+    const nc = join(dir, '_Config', 'NC', 'NC.xti');
+    writeFileSync(nc, NC_XTI.replace('\t<Mappings>\n', '\t<Mappings>\n\t\t<MappingInfo Identifier="{00000000-0000-0000-0000-0000000000A1}" Id="#x02030010"/>\n'));
+    await writeSaveAllPlan(await planSaveAllIndependent(join(dir, 'Sys.tsproj'), read));
+    const text = readFileSync(nc, 'utf8');
+    assert.match(text, /\t<Mappings>\n\t\t<MappingInfo [^>]*\/>\n\t<\/Mappings>/);
+    assert.ok(!text.includes('Axes^Axis'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
