@@ -24,7 +24,7 @@ export interface SaveAllPlan {
   changed: FileText[];
   /** Created files that replace an existing file nothing referenced. */
   replaced: string[];
-  /** Inline boxes left alone, with the reason. */
+  /** Inline items left alone, with the reason. */
   skipped: string[];
   warnings: string[];
 }
@@ -224,7 +224,7 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
   return { created, changed, replaced, skipped, warnings };
 }
 
-/** Writes a plan: the new files first, so a failed write leaves every box in its old place. */
+/** Writes a plan: the new files first, so a failed write leaves every item in its old place. */
 export async function writeSaveAllPlan(plan: SaveAllPlan): Promise<void> {
   for (const c of plan.created) {
     await fs.mkdir(path.dirname(c.file), { recursive: true });

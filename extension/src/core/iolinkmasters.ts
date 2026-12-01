@@ -11,7 +11,7 @@
 
 import * as path from 'path';
 import { parseXml, XNode, child, escapeAttr } from '../xml';
-import { Doc, FileReader, HwLink, LinkFile, hasAncestor, isItemNode, linkFileSet, shortName, snapshotOf, text, toFileName, walk } from './iotree';
+import { Doc, FileReader, HwLink, LinkFile, hasAncestor, isItemNode, linkFileSet, plcInstanceDir, shortName, snapshotOf, text, toFileName, walk } from './iotree';
 
 export interface IoLinkDevice {
   vendor?: string;
@@ -234,16 +234,6 @@ export function extractBox(parentSrc: string, parentFile: string, offset: number
       : `<Box File="${escapeAttr(fileName)}" Id="${escapeAttr(box.attrs.Id ?? '')}"/>`;
   const parent = src.slice(0, box.start) + stub + src.slice(box.end);
   return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(dir, fileName), content };
-}
-
-/**
- * The folder of a PLC instance file: TwinCAT keeps it under _Config/<project name>, which is the folder of the
- * project file (_Config/PLC/Plc.xti) only when the project is named like it.
- */
-export function plcInstanceDir(projectFile: string, projectName: string): string {
-  const dir = path.dirname(projectFile);
-  const name = toFileName(projectName);
-  return path.basename(dir).toLowerCase() === name.toLowerCase() ? dir : path.join(path.dirname(dir), name);
 }
 
 /**

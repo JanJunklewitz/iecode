@@ -1,6 +1,6 @@
 // Commands for the independent project files of a whole system project: save every inline item as its own .xti,
 // and delete the .xti files nothing references any more. These work on one system project, picked from the node
-// the command runs on or asked for. Save All Devices does the same for every system project of the workspace,
+// the command runs on or asked for. Save Everything does the same for every system project of the workspace,
 // listing each project in its confirmation (copies of a project in the workspace change too).
 
 import * as vscode from 'vscode';

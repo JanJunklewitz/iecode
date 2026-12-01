@@ -11,7 +11,6 @@
 
 import * as path from 'path';
 import { parseXml, XNode, child } from '../xml';
-import { plcInstanceDir } from './iolinkmasters';
 
 /** Reads a file (working copy or a commit); undefined if it doesn't exist. */
 export type FileReader = (file: string) => Promise<string | undefined>;
@@ -57,6 +56,16 @@ function load(src: string): Doc {
 /** TwinCAT writes characters that are invalid in file names as %_XX. */
 const fromFileName = (file: string) => path.basename(file, path.extname(file)).replace(/%_([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
 export const toFileName = (name: string) => name.replace(/[\\/:*?"<>|]/g, c => '%_' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
+
+/**
+ * The folder of a PLC instance file: TwinCAT keeps it under _Config/<project name>, which is the folder of the
+ * project file (_Config/PLC/Plc.xti) only when the project is named like it.
+ */
+export function plcInstanceDir(projectFile: string, projectName: string): string {
+  const dir = path.dirname(projectFile);
+  const name = toFileName(projectName);
+  return path.basename(dir).toLowerCase() === name.toLowerCase() ? dir : path.join(path.dirname(dir), name);
+}
 
 function itemName(doc: Doc, file: string): string {
   const own = doc.root?.children.map(c => child(c, 'Name')).find(n => n);
