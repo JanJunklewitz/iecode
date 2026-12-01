@@ -5,7 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\IECode.Core\IECode.Core.csproj" />
-    <PackageReference Include="Beckhoff.TwinCAT.Ads" Version="7.0.389" />
+    <PackageReference Include="Beckhoff.TwinCAT.Ads" Version="7.0.453" />
     <InternalsVisibleTo Include="IECode.Automation.Tests" />
   </ItemGroup>
 </Project>
