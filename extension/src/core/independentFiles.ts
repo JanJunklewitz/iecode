@@ -259,15 +259,26 @@ async function current(file: string): Promise<string | undefined> {
   try { return await fs.readFile(file, 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw e; }
 }
 
+/** Throws if a file the plan writes no longer has the text the plan was made from. */
+export async function checkPlanUnchanged(plan: SaveAllPlan): Promise<void> {
+  for (const e of plan.expected) {
+    if (await current(e.file) !== e.text) throw new Error(`${e.file} changed since the plan was made; run the command again.`);
+  }
+}
+
+/** Writes several plans, after checking all of them: one that is out of date stops the batch before any write. */
+export async function writeSaveAllPlans(plans: SaveAllPlan[]): Promise<void> {
+  for (const p of plans) await checkPlanUnchanged(p);
+  for (const p of plans) await writeSaveAllPlan(p);
+}
+
 /**
  * Writes a plan. Refuses if a file it writes no longer has the text the plan was made from. Every file goes to a
  * temporary file next to it first and then replaces its target, the new files before the changed ones: a failed
  * write leaves no file cut short and every item in its old place.
  */
 export async function writeSaveAllPlan(plan: SaveAllPlan): Promise<void> {
-  for (const e of plan.expected) {
-    if (await current(e.file) !== e.text) throw new Error(`${e.file} changed since the plan was made; run the command again.`);
-  }
+  await checkPlanUnchanged(plan);
   const staged: { tmp: string; file: string }[] = [];
   const done: string[] = [];
   try {

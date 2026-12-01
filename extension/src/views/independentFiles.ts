@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { promises as fs } from 'fs';
 import { WorkspaceState } from '../state';
-import { findPlanConflicts, findUnreferencedFiles, planSaveAllIndependent, SaveAllPlan, writeSaveAllPlan } from '../core/independentFiles';
+import { findPlanConflicts, findUnreferencedFiles, planSaveAllIndependent, SaveAllPlan, writeSaveAllPlan, writeSaveAllPlans } from '../core/independentFiles';
 
 type Project = { tsproj: string; name: string };
 
@@ -111,7 +111,7 @@ async function saveAllEverywhere(state: WorkspaceState): Promise<void> {
     const total = todo.reduce((n, p) => n + p.plan.created.length, 0);
     const pick = await vscode.window.showWarningMessage(`Save all ${total} items of ${todo.length} system project(s) as independent project files?`, { modal: true, detail: parts.join('\n\n') }, 'Save');
     if (pick !== 'Save') return;
-    for (const { plan } of todo) await writeSaveAllPlan(plan);
+    await writeSaveAllPlans(todo.map(p => p.plan));
     vscode.window.showInformationMessage(`IECode: saved ${total} independent project file(s) in ${todo.length} system project(s).`);
   } catch (e) {
     vscode.window.showErrorMessage(`IECode: ${(e as Error).message}`);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, promises as fs } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { findPlanConflicts, findUnreferencedFiles, MAX_XTI_PATH, planSaveAllIndependent, writeSaveAllPlan } from '../src/core/independentFiles';
+import { checkPlanUnchanged, findPlanConflicts, findUnreferencedFiles, MAX_XTI_PATH, planSaveAllIndependent, writeSaveAllPlan, writeSaveAllPlans } from '../src/core/independentFiles';
 import { readProject, buildTree, treeToYaml } from '../src/core/iotree';
 
 const read = (f: string) => fs.readFile(f, 'utf8').catch(() => undefined);
@@ -900,5 +900,21 @@ test('save all: a file a missing reference names is not taken by another item', 
     await assert.rejects(planSaveAllIndependent(tsproj, read), /Plc2\.xti is already referenced by another item\. Rename the PLC project first/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: several plans are all checked before any of them is written', async () => {
+  const one = ncProject(), two = ncProject();
+  try {
+    const plans = [await planSaveAllIndependent(join(one, 'Sys.tsproj'), read), await planSaveAllIndependent(join(two, 'Sys.tsproj'), read)];
+    writeFileSync(join(two, '_Config', 'NC', 'NC.xti'), NC_XTI.replace('<Name>Axis C</Name>', '<Name>Axis C2</Name>'));
+    await assert.rejects(checkPlanUnchanged(plans[1]), /NC\.xti changed since the plan was made/);
+    await checkPlanUnchanged(plans[0]);
+    await assert.rejects(writeSaveAllPlans(plans), /NC\.xti changed since the plan was made/);
+    assert.equal(readFileSync(join(one, '_Config', 'NC', 'NC.xti'), 'utf8'), NC_XTI);
+    assert.ok(!existsSync(join(one, '_Config', 'NC', 'Axes')));
+  } finally {
+    rmSync(one, { recursive: true, force: true });
+    rmSync(two, { recursive: true, force: true });
   }
 });
