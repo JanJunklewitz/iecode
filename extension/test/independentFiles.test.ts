@@ -363,6 +363,126 @@ test('save all: the instance of a project named unlike its folder goes to _Confi
   }
 });
 
+// A .tsproj with an inline device and an inline PLC project with its instance; one link of the instance to the
+// device, one between two IO devices.
+const PLC_TSPROJ_ROOT = '<TcSmProject xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.beckhoff.com/schemas/2012/07/TcSmProject" TcSmVersion="1.0" TcVersion="3.1.4024.66" TcVersionFixed="true">';
+const PLC_TSPROJ = `<?xml version="1.0"?>
+${PLC_TSPROJ_ROOT}
+\t<DataTypes>
+\t\t<DataType>
+\t\t\t<Name GUID="{00000000-0000-0000-0000-0000000000C1}">ST_Dev</Name>
+\t\t</DataType>
+\t\t<DataType>
+\t\t\t<Name GUID="{00000000-0000-0000-0000-0000000000B1}">ST_Io</Name>
+\t\t</DataType>
+\t</DataTypes>
+\t<Project>
+\t\t<Io>
+\t\t\t<Device Id="4" DevType="111">
+\t\t\t\t<Name>Device 4 (Inline)</Name>
+\t\t\t\t<Image Id="1" AddrType="1" ImageType="1">
+\t\t\t\t\t<Var><Type GUID="{00000000-0000-0000-0000-0000000000C1}">ST_Dev</Type></Var>
+\t\t\t\t</Image>
+\t\t\t</Device>
+\t\t</Io>
+\t\t<Plc>
+\t\t\t<Project Name="Plc2" AmsPort="852">
+\t\t\t\t<Instance Id="#x08502000" KeepUnrestoredLinks="1" TmcPath="..\\Plc2.tmc">
+\t\t\t\t\t<Name>Plc2 Instance</Name>
+\t\t\t\t\t<TmcDesc><Type GUID="{00000000-0000-0000-0000-0000000000B1}">ST_Io</Type></TmcDesc>
+\t\t\t\t</Instance>
+\t\t\t</Project>
+\t\t</Plc>
+\t</Project>
+\t<Mappings>
+\t\t<OwnerA Name="TIID^Device 4 (Inline)">
+\t\t\t<OwnerB Name="TIID^Device 5 (Inline)">
+\t\t\t\t<Link VarA="Inputs^In" VarB="Outputs^Out"/>
+\t\t\t</OwnerB>
+\t\t</OwnerA>
+\t\t<OwnerA Name="TIPC^Plc2^Plc2 Instance">
+\t\t\t<OwnerB Name="TIID^Device 4 (Inline)">
+\t\t\t\t<Link VarA="PlcTask Inputs^MAIN.stIn" VarB="Inputs^In"/>
+\t\t\t</OwnerB>
+\t\t</OwnerA>
+\t</Mappings>
+</TcSmProject>
+`;
+
+function plcProject(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'iecode-indep-'));
+  writeFileSync(join(dir, 'Sys.tsproj'), PLC_TSPROJ);
+  mkdirSync(join(dir, '_Config', 'PLC'), { recursive: true });
+  writeFileSync(join(dir, '_Config', 'PLC', 'Plc2.xti'), '<?xml version="1.0"?>\n<TcSmItem/>\n');
+  return dir;
+}
+
+test('save all: a PLC project stored in the .tsproj moves to _Config/PLC, its instance to _Config/<project>', async () => {
+  const dir = plcProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    const links = async () => (await readProject(tsproj, read)).links.map(l => `${l.left} <-> ${l.right}`).sort();
+    const before = await links();
+    assert.equal(before.length, 2);
+
+    const plan = await planSaveAllIndependent(tsproj, read);
+    assert.deepEqual(plan.created.map(c => c.file), [join(dir, '_Config', 'PLC', 'Plc2.xti'), join(dir, '_Config', 'Plc2', 'Plc2 Instance.xti')]);
+    assert.deepEqual(plan.changed.map(c => c.file), [tsproj]);
+    assert.deepEqual(plan.replaced, [join(dir, '_Config', 'PLC', 'Plc2.xti')]);
+    assert.ok(!plan.skipped.some(s => s.includes('stored in the .tsproj') && s.includes('Plc2')));
+    await writeSaveAllPlan(plan);
+
+    assert.equal(readFileSync(join(dir, '_Config', 'PLC', 'Plc2.xti'), 'utf8'), `<?xml version="1.0"?>
+<TcSmItem xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.beckhoff.com/schemas/2012/07/TcSmProject" TcSmVersion="1.0" TcVersion="3.1.4024.66" ClassName="CNestedPlcProjDef">
+\t<Project Name="Plc2" AmsPort="852">
+\t\t<Instance File="Plc2 Instance.xti"/>
+\t</Project>
+</TcSmItem>
+`);
+    const inst = readFileSync(join(dir, '_Config', 'Plc2', 'Plc2 Instance.xti'), 'utf8');
+    assert.match(inst, /ClassName="CTComPlcObjDef">\n\t<DataTypes>[\s\S]*ST_Io/);
+    assert.match(inst, /\n\t\t<Name>__FILENAME__<\/Name>\n/);
+    assert.match(inst, /TmcPath="\.\.\\Plc2\.tmc"/);
+    assert.match(inst, /\t<Mappings>\n\t\t<OwnerA>\n\t\t\t<OwnerB Name="TIID\^/);
+    const ts = readFileSync(tsproj, 'utf8');
+    assert.match(ts, /\n\t\t<Plc>\n\t\t\t<Project File="Plc2\.xti"\/>\n\t\t<\/Plc>\n/);
+    assert.ok(ts.includes('ST_Dev') && !ts.includes('ST_Io') && !ts.includes('TIPC^Plc2'));
+    assert.ok(ts.includes('<OwnerA Name="TIID^'), 'the link between IO devices stays');
+    assert.ok(ts.startsWith(`<?xml version="1.0"?>\n${PLC_TSPROJ_ROOT}\n`));
+
+    assert.deepEqual(await links(), before);
+    assert.equal((await planSaveAllIndependent(tsproj, read)).created.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: a PLC project keeps the byte order mark and line breaks of the .tsproj', async () => {
+  const dir = plcProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    writeFileSync(tsproj, '﻿' + PLC_TSPROJ.replace(/\n/g, '\r\n'));
+    const plan = await planSaveAllIndependent(tsproj, read);
+    for (const t of [...plan.created, ...plan.changed].map(c => c.text)) {
+      assert.ok(t.startsWith('﻿<?xml') && !/[^\r]\n/.test(t));
+    }
+    assert.ok(plan.changed[0].text.includes('\t\t\t<Project File="Plc2.xti"/>\r\n'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: a referenced file in the way of a PLC project is refused', async () => {
+  const dir = plcProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    writeFileSync(tsproj, PLC_TSPROJ.replace('\t\t<Plc>\n', '\t\t<Plc>\n\t\t\t<Project File="Plc2.xti"/>\n'));
+    await assert.rejects(planSaveAllIndependent(tsproj, read), /Plc2\.xti is already referenced by another item\. Rename the PLC project first/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('unreferenced files: stale .xti and .bak listed, referenced and named files kept', async () => {
   const dir = project();
   try {

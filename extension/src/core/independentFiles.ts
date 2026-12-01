@@ -1,8 +1,9 @@
 // Independent project files of a TwinCAT system project as a whole:
 //
-// - planSaveAllIndependent moves every inline EtherCAT box and OPC UA object of the IO device files, and each
-//   inline PLC instance, into its own .xti, nested items included (a coupler's file then holds the references to
-//   its terminals' files), the way TwinCAT stores them. Unlike TwinCAT's bulk command it also moves disabled boxes.
+// - planSaveAllIndependent moves every inline EtherCAT box and OPC UA object of the IO device files, each inline
+//   PLC project of the .tsproj and each inline PLC instance into its own .xti, nested items included (a coupler's
+//   file then holds the references to its terminals' files), the way TwinCAT stores them. Unlike TwinCAT's bulk
+//   command it also moves disabled boxes.
 // - findUnreferencedFiles lists the .xti files under _Config that nothing references any more (renamed or
 //   removed items, old copies), plus the .bak copies TwinCAT leaves next to them.
 //
@@ -12,14 +13,14 @@ import * as path from 'path';
 import { promises as fs } from 'fs';
 import { parseXml, XNode, child } from '../xml';
 import { FileReader, hasAncestor, isItemNode, linkFileSet, text, walk } from './iotree';
-import { extractBox, extractPlcInstance, pruneUnused, unsupportedItem } from './iolinkmasters';
+import { extractBox, extractPlcInstance, extractPlcProject, pruneUnused, unsupportedItem } from './iolinkmasters';
 
 export interface FileText { file: string; text: string }
 
 export interface SaveAllPlan {
   /** New .xti files, parents before their children. */
   created: FileText[];
-  /** Existing files that change (a box replaced by its reference). */
+  /** Existing files that change (a box or PLC project replaced by its reference). */
   changed: FileText[];
   /** Created files that replace an existing file nothing referenced. */
   replaced: string[];
@@ -61,9 +62,9 @@ function topInlineBoxes(root: XNode): XNode[] {
 }
 
 /**
- * Plans moving every inline box and OPC UA object of the IO device files of `tsproj`, and the inline instance of
- * each PLC project, into its own .xti. Throws if two items would get the same file, or an item would overwrite a
- * file that is still referenced.
+ * Plans moving every inline box and OPC UA object of the IO device files of `tsproj`, each PLC project inline in
+ * the .tsproj and the inline instance of each PLC project into its own .xti. Throws if two items would get the same
+ * file, or an item would overwrite a file that is still referenced.
  */
 export async function planSaveAllIndependent(tsproj: string, read: FileReader): Promise<SaveAllPlan> {
   const warnings: string[] = [];
@@ -122,10 +123,45 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
     }
   }
 
-  // PLC projects: the instance moves next to its project file. A project still inline in the .tsproj stays.
+  // PLC projects still inline in the .tsproj move to _Config/PLC, their instance on to _Config/<project>.
   const plcs = sysProject && child(sysProject, 'Plc');
-  for (const p of plcs?.children ?? []) {
-    if (p.name === 'Project' && p.attrs.File === undefined) skipped.push(`PLC project ${p.attrs.Name ?? '?'}: stored in the .tsproj (save it as independent file in TwinCAT first)`);
+  const inlinePlcs = (plcs?.children ?? []).filter(p => p.name === 'Project' && p.attrs.File === undefined).sort((a, b) => b.start - a.start);
+  if (inlinePlcs.length) {
+    const tsprojText = (await read(tsproj))!;
+    let src = tsprojText;
+    for (const p of inlinePlcs) {
+      const name = `PLC project ${p.attrs.Name ?? '?'}`;
+      if (!p.attrs.Name) { skipped.push(`${name}: it has no name`); continue; }
+      // Offsets of projects before this one are unchanged: the projects are handled from the end of the file.
+      const x = extractPlcProject(src, tsproj, p.start, false);
+      const long = tooLong(x.file);
+      if (long) { skipped.push(`${name}: ${long}`); continue; }
+      const xk = key(x.file);
+      if (texts.has(xk)) throw new Error(`Two items would be saved as ${rel(x.file)}. Rename one of them first.`);
+      if (referenced.has(xk)) throw new Error(`${rel(x.file)} is already referenced by another item. Rename the PLC project first.`);
+      if (await read(x.file) !== undefined) replaced.push(x.file);
+      const c = { file: x.file, text: x.content };
+      created.push(c);
+      texts.set(xk, c);
+      src = x.parent;
+      const inst = child(p, 'Instance');
+      if (!inst || inst.attrs.File !== undefined) continue;
+      const y = extractPlcInstance(x.content, x.file);
+      const instLong = tooLong(y.file);
+      if (instLong) { skipped.push(`PLC instance in ${rel(x.file)}: ${instLong}`); continue; }
+      const yk = key(y.file);
+      if (texts.has(yk)) throw new Error(`Two items would be saved as ${rel(y.file)}. Rename one of them first.`);
+      if (referenced.has(yk)) throw new Error(`${rel(y.file)} is already referenced by another item. Rename the PLC instance first.`);
+      if (await read(y.file) !== undefined) replaced.push(y.file);
+      c.text = y.parent;
+      const ci = { file: y.file, text: y.content };
+      created.push(ci);
+      texts.set(yk, ci);
+    }
+    if (src !== tsprojText) {
+      texts.set(tsprojKey, { file: path.resolve(tsproj), text: pruneUnused(src) });
+      changedKeys.add(tsprojKey);
+    }
   }
   for (const f of files) {
     const root = f.category === 'PLC' ? f.doc.root : undefined;

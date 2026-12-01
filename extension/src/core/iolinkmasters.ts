@@ -285,6 +285,44 @@ export function extractPlcInstance(parentSrc: string, parentFile: string, prune 
   return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(plcInstanceDir(parentFile, project.attrs.Name ?? path.basename(parentFile, path.extname(parentFile))), fileName), content };
 }
 
+/**
+ * Moves the inline PLC project at `offset` of the .tsproj `tsprojFile` into _Config/PLC/<project>.xti, as TwinCAT
+ * does. The project takes its data types and the links of the .tsproj it owns (TIPC^<project>^…) along, their owner
+ * names relative to the project file; its instance stays inline (see extractPlcInstance). `prune` as for extractBox.
+ */
+export function extractPlcProject(tsprojSrc: string, tsprojFile: string, offset: number, prune = true): Extraction {
+  const bom = tsprojSrc.startsWith('﻿') ? '﻿' : '';
+  const src = bom ? tsprojSrc.slice(1) : tsprojSrc;
+  const root = parseXml(src).children.find(c => !c.name.startsWith('?'));
+  if (!root || root.name !== 'TcSmProject') throw new Error(`${path.basename(tsprojFile)} is not a TwinCAT project file (.tsproj).`);
+  const project = [...walk(root)].find(n => n.name === 'Project' && n.parent?.name === 'Plc' && n.start === offset);
+  if (!project) throw new Error(`No PLC project at offset ${offset} of ${path.basename(tsprojFile)}; reload and try again.`);
+  const name = project.attrs.Name;
+  if (project.attrs.File !== undefined || !name) throw new Error('The PLC project is already stored in its own file.');
+  const fileName = toFileName(name) + '.xti';
+  const eol = src.includes('\r\n') ? '\r\n' : '\n';
+
+  // Links: the owners of the project's items (TIPC^Plc^Plc Instance) move with it, relative to the project file.
+  const prefix = `TIPC^${name}^`;
+  const mappings = child(root, 'Mappings');
+  const owners = (mappings?.children ?? []).filter(o => o.name === 'OwnerA' && o.attrs.Name?.startsWith(prefix));
+  const ownerLines = owners.map(o => {
+    const tag = src.slice(o.start, o.innerStart === o.end ? o.end : o.innerStart);
+    return '\t\t' + tag.replace(/\sName="[^"]*"/, ` Name="${escapeAttr(o.attrs.Name!.slice(prefix.length))}"`) + src.slice(o.start + tag.length, o.end);
+  });
+  const tail = ownerLines.length ? ['\t<Mappings>', ...ownerLines, '\t</Mappings>'] : [];
+  // TwinCAT keeps the root attributes of the .tsproj but TcVersionFixed.
+  const rootTag = src.slice(root.start, root.innerStart).replace(/^<TcSmProject/, '<TcSmItem').replace(/\s+(?:TcVersionFixed|ClassName)="[^"]*"/g, '').replace(/\s*>$/, ' ClassName="CNestedPlcProjDef">');
+  const content = itemFile(src, root, rootTag, movedBody(src, project, [], indentOf(src, project)), tail, eol, bom);
+
+  // The .tsproj: the links leave first (they follow the project), then the project becomes its reference.
+  const all = (mappings?.children ?? []).filter(o => o.name === 'OwnerA');
+  if (mappings && mappings.start < project.start && owners.length) throw new Error(`${path.basename(tsprojFile)}: links before the PLC project are not supported.`);
+  let parent = cutLines(src, mappings && owners.length && owners.length === all.length ? [mappings] : owners);
+  parent = parent.slice(0, project.start) + `<Project File="${escapeAttr(fileName)}"/>` + parent.slice(project.end);
+  return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(path.dirname(tsprojFile), '_Config', 'PLC', fileName), content };
+}
+
 function itemRoot(src: string, file: string): XNode {
   const root = parseXml(src).children.find(c => !c.name.startsWith('?'));
   if (!root || root.name !== 'TcSmItem') throw new Error(`${path.basename(file)} is not a TwinCAT item file (.xti).`);
@@ -384,14 +422,14 @@ function cutLines(src: string, ranges: { start: number; end: number }[]): string
 }
 
 /**
- * Drops the data types and images of an item file that nothing outside <DataTypes> / <ImageDatas> uses any more
- * (after a box moved out), as TwinCAT does when it saves. Images keep their ids.
+ * Drops the data types and images of an item file (or .tsproj) that nothing outside <DataTypes> / <ImageDatas> uses
+ * any more (after a box moved out), as TwinCAT does when it saves. Images keep their ids.
  */
 export function pruneUnused(text: string): string {
   const bom = text.startsWith('﻿') ? '﻿' : '';
   const src = bom ? text.slice(1) : text;
   const root = parseXml(src).children.find(c => !c.name.startsWith('?'));
-  if (!root || root.name !== 'TcSmItem') return text;
+  if (!root || (root.name !== 'TcSmItem' && root.name !== 'TcSmProject')) return text;
   const typesNode = child(root, 'DataTypes'), imagesNode = child(root, 'ImageDatas');
   if (!typesNode && !imagesNode) return text;
   const outside = (n: XNode | undefined) => (n ? [n] : []);
