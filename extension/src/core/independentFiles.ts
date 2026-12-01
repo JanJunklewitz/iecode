@@ -1,9 +1,9 @@
 // Independent project files of a TwinCAT system project as a whole:
 //
 // - planSaveAllIndependent moves every inline EtherCAT box and OPC UA object of the IO device files, each inline
-//   PLC project of the .tsproj and each inline PLC instance into its own .xti, nested items included (a coupler's
-//   file then holds the references to its terminals' files), the way TwinCAT stores them. Unlike TwinCAT's bulk
-//   command it also moves disabled boxes.
+//   PLC project of the .tsproj, each inline PLC instance and each inline NC axis into its own .xti, nested items
+//   included (a coupler's file then holds the references to its terminals' files), the way TwinCAT stores them.
+//   Unlike TwinCAT's bulk command it also moves disabled boxes.
 // - findUnreferencedFiles lists the .xti files under _Config that nothing references any more (renamed or
 //   removed items, old copies), plus the .bak copies TwinCAT leaves next to them.
 //
@@ -13,7 +13,7 @@ import * as path from 'path';
 import { promises as fs } from 'fs';
 import { parseXml, XNode, child } from '../xml';
 import { FileReader, hasAncestor, isItemNode, linkFileSet, text, walk } from './iotree';
-import { extractBox, extractPlcInstance, extractPlcProject, pruneUnused, unsupportedItem } from './iolinkmasters';
+import { extractBox, extractNcAxis, extractPlcInstance, extractPlcProject, pruneUnused, unsupportedItem } from './iolinkmasters';
 
 export interface FileText { file: string; text: string }
 
@@ -181,6 +181,43 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
     const k = key(f.path);
     texts.set(k, { file: f.path, text: x.parent });
     changedKeys.add(k);
+  }
+  // An NC task inline in the .tsproj has no known reference format: listed, not moved.
+  const nc = sysProject && child(sysProject, 'NC');
+  if (nc && nc.attrs.File === undefined) {
+    const task = nc.children.map(c => text(project!, child(c, 'Name'))).find(n => n);
+    skipped.push(`NC task ${task || 'NC'}: stored in the .tsproj (save it as independent file in TwinCAT first)`);
+  }
+
+  // NC axes: each inline axis of an NC file moves to Axes/ next to it.
+  for (const f of files) {
+    const root = f.category === 'NC' ? rootOf(f.doc.src) : undefined;
+    const ncNode = root?.name === 'TcSmItem' ? child(root, 'NC') : undefined;
+    if (!root || !ncNode) continue;
+    const axes = ncNode.children.filter(a => a.name === 'Axis' && a.attrs.File === undefined).sort((a, b) => b.start - a.start);
+    let src = f.doc.src;
+    for (const axis of axes) {
+      const name = text({ src: src.replace(/^﻿/, ''), root }, child(axis, 'Name')) || `Axis ${axis.attrs.Id ?? '?'}`;
+      if (axis.attrs.AxisType !== '1') { skipped.push(`${name} in ${rel(f.path)}: AxisType ${axis.attrs.AxisType ?? '?'} is not supported`); continue; }
+      // Offsets of axes before this one are unchanged: the axes are handled from the end of the file.
+      const x = extractNcAxis(src, f.path, axis.start, false);
+      const long = tooLong(x.file);
+      if (long) { skipped.push(`${name} in ${rel(f.path)}: ${long}`); continue; }
+      const xk = key(x.file);
+      if (texts.has(xk)) throw new Error(`Two items would be saved as ${rel(x.file)}. Rename one of them first.`);
+      if (referenced.has(xk)) throw new Error(`${rel(x.file)} is already referenced by another item. Rename the axis first.`);
+      if (await read(x.file) !== undefined) replaced.push(x.file);
+      const c = { file: x.file, text: x.content };
+      created.push(c);
+      texts.set(xk, c);
+      src = x.parent;
+    }
+    if (src !== f.doc.src) {
+      // Once per file, after its axes moved: pruning shifts the offsets of everything below <DataTypes>.
+      const k = key(f.path);
+      texts.set(k, { file: f.path, text: pruneUnused(src) });
+      changedKeys.add(k);
+    }
   }
   const changed = [...changedKeys].map(k => texts.get(k)!);
   return { created, changed, replaced, skipped, warnings };

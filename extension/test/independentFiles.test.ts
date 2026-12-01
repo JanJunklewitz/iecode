@@ -483,6 +483,113 @@ test('save all: a referenced file in the way of a PLC project is refused', async
   }
 });
 
+const NC_TSPROJ = `<?xml version="1.0"?>
+${PLC_TSPROJ_ROOT}
+\t<Project>
+\t\t<Io>
+\t\t\t<Device Id="4" DevType="111">
+\t\t\t\t<Name>Device 4 (Inline)</Name>
+\t\t\t</Device>
+\t\t</Io>
+\t\t<NC File="NC.xti"/>
+\t</Project>
+</TcSmProject>
+`;
+const NC_ROOT = '<TcSmItem xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.beckhoff.com/schemas/2012/07/TcSmProject" TcSmVersion="1.0" TcVersion="3.1.4024.66" ClassName="CNcSafTaskDef">';
+const NC_XTI = `<?xml version="1.0"?>
+${NC_ROOT}
+\t<DataTypes>
+\t\t<DataType>
+\t\t\t<Name GUID="{00000000-0000-0000-0000-0000000000E1}">ST_Enc</Name>
+\t\t</DataType>
+\t\t<DataType>
+\t\t\t<Name GUID="{00000000-0000-0000-0000-0000000000E2}">ST_OnlyA</Name>
+\t\t</DataType>
+\t</DataTypes>
+\t<NC>
+\t\t<SafTask Id="1" Prio="2">
+\t\t\t<Name>NcTask</Name>
+\t\t</SafTask>
+\t\t<Axis Id="2" CreateSymbols="true" AxisType="1">
+\t\t\t<Name>Axis A</Name>
+\t\t\t<Vars><Type GUID="{00000000-0000-0000-0000-0000000000E1}">ST_Enc</Type><Type GUID="{00000000-0000-0000-0000-0000000000E2}">ST_OnlyA</Type></Vars>
+\t\t</Axis>
+\t\t<Axis Id="9" CreateSymbols="true" AxisType="1" GroupId="1">
+\t\t\t<Name>Axis B</Name>
+\t\t\t<Vars><Type GUID="{00000000-0000-0000-0000-0000000000E1}">ST_Enc</Type></Vars>
+\t\t</Axis>
+\t\t<Axis Id="10" CreateSymbols="true" AxisType="3">
+\t\t\t<Name>Axis C</Name>
+\t\t\t<Vars><Type GUID="{00000000-0000-0000-0000-0000000000E1}">ST_Enc</Type></Vars>
+\t\t</Axis>
+\t</NC>
+\t<Mappings>
+\t\t<OwnerA Name="Axes^Axis A">
+\t\t\t<OwnerB Name="TIID^Device 4 (Inline)">
+\t\t\t\t<Link VarA="Enc^In" VarB="Inputs^A"/>
+\t\t\t</OwnerB>
+\t\t</OwnerA>
+\t\t<OwnerA Name="Axes^Axis B">
+\t\t\t<OwnerB Name="TIID^Device 4 (Inline)">
+\t\t\t\t<Link VarA="Enc^In" VarB="Inputs^B"/>
+\t\t\t</OwnerB>
+\t\t</OwnerA>
+\t</Mappings>
+</TcSmItem>
+`;
+
+function ncProject(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'iecode-indep-'));
+  writeFileSync(join(dir, 'Sys.tsproj'), NC_TSPROJ);
+  mkdirSync(join(dir, '_Config', 'NC'), { recursive: true });
+  writeFileSync(join(dir, '_Config', 'NC', 'NC.xti'), NC_XTI);
+  return dir;
+}
+
+test('save all: NC axes move into _Config/NC/Axes with their data types and links', async () => {
+  const dir = ncProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    const links = async () => (await readProject(tsproj, read)).links.map(l => `${l.left} <-> ${l.right}`).sort();
+    const before = await links();
+    assert.equal(before.length, 2);
+
+    const plan = await planSaveAllIndependent(tsproj, read);
+    assert.deepEqual(plan.created.map(c => c.file), [join(dir, '_Config', 'NC', 'Axes', 'Axis B.xti'), join(dir, '_Config', 'NC', 'Axes', 'Axis A.xti')]);
+    await writeSaveAllPlan(plan);
+
+    const nc = readFileSync(join(dir, '_Config', 'NC', 'NC.xti'), 'utf8');
+    assert.match(nc, /\t\t<Axis File="Axis A\.xti" Id="2"\/>\n\t\t<Axis File="Axis B\.xti" Id="9"\/>\n/);
+    assert.ok(nc.includes('ST_Enc') && !nc.includes('ST_OnlyA'));
+    assert.ok(nc.includes('<Name>Axis C</Name>') && !nc.includes('Axes^Axis A') && !nc.includes('<Mappings>'));
+    assert.match(plan.skipped.join('\n'), /Axis C in .*NC\.xti: AxisType 3 is not supported/);
+    const b = readFileSync(join(dir, '_Config', 'NC', 'Axes', 'Axis B.xti'), 'utf8');
+    assert.match(b, /ClassName="CNcAxisDef" SubType="1">/);
+    assert.match(b, /\n\t<Axis Id="9" CreateSymbols="true" AxisType="1" GroupId="1">\n\t\t<Name>__FILENAME__<\/Name>/);
+    assert.match(b, /\t<Mappings>\n\t\t<OwnerA>\n\t\t\t<OwnerB Name="TIID\^/);
+    assert.ok(b.includes('ST_Enc') && !b.includes('ST_OnlyA'));
+    assert.ok(readFileSync(join(dir, '_Config', 'NC', 'Axes', 'Axis A.xti'), 'utf8').includes('ST_OnlyA'));
+
+    assert.deepEqual(await links(), before);
+    assert.equal((await planSaveAllIndependent(tsproj, read)).created.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: an NC task stored in the .tsproj is listed, not moved', async () => {
+  const dir = ncProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    writeFileSync(tsproj, NC_TSPROJ.replace('<NC File="NC.xti"/>', '<NC>\n\t\t\t<SafTask Id="1">\n\t\t\t\t<Name>InlineTask</Name>\n\t\t\t</SafTask>\n\t\t</NC>'));
+    const plan = await planSaveAllIndependent(tsproj, read);
+    assert.ok(plan.skipped.includes('NC task InlineTask: stored in the .tsproj (save it as independent file in TwinCAT first)'));
+    assert.equal(plan.changed.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('unreferenced files: stale .xti and .bak listed, referenced and named files kept', async () => {
   const dir = project();
   try {

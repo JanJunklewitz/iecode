@@ -10,7 +10,7 @@ axes are not handled at all. Users then have to finish the job by hand in TwinCA
 ## Goals
 
 - One click moves: IO boxes, OPC UA objects, **PLC projects stored in the `.tsproj`**, their PLC instances, and
-  **NC axes** (plus the NC task itself if it is still inline in the `.tsproj`).
+  **NC axes** (an NC task still inline in the `.tsproj` is only listed).
 - The files and references look exactly like the ones TwinCAT writes when the user does the same by hand.
 
 ## Non-goals
@@ -39,7 +39,8 @@ axes are not handled at all. Users then have to finish the job by hand in TwinCA
   (root class as TwinCAT writes it, `CNestedPlcProjDef`), the `.tsproj` keeps a reference. An existing stale file
   at that path is overwritten only if nothing references it. The instance is then moved in the same run by the
   existing `extractPlcInstance`.
-- **NC:** if the NC task is inline in the `.tsproj`, it becomes `_Config/NC/NC.xti` first. Each inline `<Axis>` in
+- **NC:** an NC task inline in the `.tsproj` is only listed as skipped (no reference format for it; save it as
+  independent file in TwinCAT first). Each inline `<Axis>` in
   the NC file becomes `_Config/NC/Axes/<Name>.xti` (root class `CNcAxisDef`), the NC file keeps a reference.
 - Data types and mappings follow the item the way TwinCAT moves them; the exact stub and mapping layout is taken
   from a reference diff made by hand in TwinCAT XAE 4024 (see below).

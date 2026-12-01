@@ -323,6 +323,47 @@ export function extractPlcProject(tsprojSrc: string, tsprojFile: string, offset:
   return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(path.dirname(tsprojFile), '_Config', 'PLC', fileName), content };
 }
 
+/**
+ * Moves the inline axis at `offset` of the NC file `ncFile` (_Config/NC/NC.xti) into _Config/NC/Axes/<axis>.xti, as
+ * TwinCAT does. The axis takes its data types and the links the NC file owns for it (Axes^<axis>^…) along, their
+ * owner names relative to the axis file. `prune` as for extractBox.
+ */
+export function extractNcAxis(ncSrc: string, ncFile: string, offset: number, prune = true): Extraction {
+  const bom = ncSrc.startsWith('﻿') ? '﻿' : '';
+  const src = bom ? ncSrc.slice(1) : ncSrc;
+  const root = itemRoot(src, ncFile);
+  const axis = [...walk(root)].find(n => n.name === 'Axis' && n.parent?.name === 'NC' && n.start === offset);
+  if (!axis) throw new Error(`No axis at offset ${offset} of ${path.basename(ncFile)}; reload and try again.`);
+  if (axis.attrs.File !== undefined) throw new Error('The axis is already stored in its own file.');
+  if (axis.attrs.AxisType !== '1') throw new Error(`Only axes of AxisType 1 can be saved as an independent file here (AxisType ${axis.attrs.AxisType ?? '?'} is not supported).`);
+  const doc: Doc = { src, root };
+  const nameNode = child(axis, 'Name');
+  const name = text(doc, nameNode);
+  if (!nameNode || !name || name === '__FILENAME__') throw new Error('The axis has no name.');
+  const fileName = toFileName(name) + '.xti';
+  const eol = src.includes('\r\n') ? '\r\n' : '\n';
+
+  // Links: the owners named after the axis ('Axes^Axis 1', 'Axes^Axis 1^…') move with it.
+  const prefix = `Axes^${name}`;
+  const mappings = child(root, 'Mappings');
+  const owners = (mappings?.children ?? []).filter(o => o.name === 'OwnerA' && (o.attrs.Name === prefix || o.attrs.Name?.startsWith(prefix + '^')));
+  const ownerLines = owners.map(o => {
+    const rest = o.attrs.Name!.slice(prefix.length + 1);
+    const tag = src.slice(o.start, o.innerStart === o.end ? o.end : o.innerStart);
+    return '\t\t' + tag.replace(/\sName="[^"]*"/, rest ? ` Name="${escapeAttr(rest)}"` : '') + src.slice(o.start + tag.length, o.end);
+  });
+  const tail = ownerLines.length ? ['\t<Mappings>', ...ownerLines, '\t</Mappings>'] : [];
+  const rootTag = src.slice(root.start, root.innerStart).replace(/\sSubType="[^"]*"/, '').replace(/\sClassName="[^"]*"/, ' ClassName="CNcAxisDef" SubType="1"');
+  const content = itemFile(src, root, rootTag, movedBody(src, axis, fileNameCut(name, nameNode), indentOf(src, axis)), tail, eol, bom);
+
+  // The NC file: the links leave first (they follow the axis), then the axis becomes its reference.
+  const all = (mappings?.children ?? []).filter(o => o.name === 'OwnerA');
+  if (mappings && mappings.start < axis.start && owners.length) throw new Error(`${path.basename(ncFile)}: links before the axes are not supported.`);
+  let parent = cutLines(src, mappings && owners.length && owners.length === all.length ? [mappings] : owners);
+  parent = parent.slice(0, axis.start) + `<Axis File="${escapeAttr(fileName)}" Id="${escapeAttr(axis.attrs.Id ?? '')}"/>` + parent.slice(axis.end);
+  return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(path.dirname(ncFile), 'Axes', fileName), content };
+}
+
 function itemRoot(src: string, file: string): XNode {
   const root = parseXml(src).children.find(c => !c.name.startsWith('?'));
   if (!root || root.name !== 'TcSmItem') throw new Error(`${path.basename(file)} is not a TwinCAT item file (.xti).`);
