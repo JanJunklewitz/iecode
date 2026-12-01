@@ -51,6 +51,26 @@ The exact format (reference stubs in `.tsproj`/`NC.xti`, which mappings move, in
 before/after diff of a real project in which the PLC projects and an NC axis were saved as independent files by
 hand in TwinCAT XAE. Test fixtures are built from that diff with all project-specific names replaced.
 
+What TwinCAT XAE 4024 wrote (reference diff, 2026-12-01):
+
+- **PLC project file** `_Config/PLC/<Project>.xti`: root `ClassName="CNestedPlcProjDef"`, no data types, no
+  mappings; the `<Project …>` element with all its attributes, its `<Instance …>` replaced by
+  `<Instance File="<Instance name>.xti"/>`. The `.tsproj` keeps `<Project File="<Project>.xti"/>` in place.
+- **PLC instance file** `_Config/<Project>/<Instance name>.xti` (a folder named after the **project**, not the
+  folder of the project file: `Plc2 Instance.xti` went to `_Config/Plc2/`; `Plc Instance.xti` landed in
+  `_Config/PLC/` only because Windows paths ignore case). Root `ClassName="CTComPlcObjDef"`, the data types it uses,
+  the instance body with `<Name>__FILENAME__</Name>`, and the `.tsproj` owner `TIPC^<Project>^<Instance name>`
+  moved to a nameless `<OwnerA>` in its own `<Mappings>`. Attributes such as `TmcPath` stay unchanged (they are
+  relative to the `.tsproj`). The existing `extractPlcInstance` and the reader in `iotree.ts` assume the instance
+  sits next to the project file; both must follow the `_Config/<Project>/` rule.
+- **`.tsproj`** afterwards: data types no longer used are dropped (here: all), the PLC owners leave `<Mappings>`.
+- **NC axis file** `_Config/NC/Axes/<Axis name>.xti`: root `ClassName="CNcAxisDef" SubType="1"` (all reference
+  axes have `AxisType="1"`), the data types it uses, the `<Axis …>` element with all attributes (including
+  `GroupId`) and `<Name>__FILENAME__</Name>`, and the owner `Axes^<Axis name>` of `NC.xti` as a nameless `<OwnerA>`.
+- **`NC.xti`** afterwards: `<Axis File="<Axis name>.xti" Id="<Id>"/>` (only `File` and `Id`, in that order), unused
+  data types dropped, the moved owners removed (the whole `<Mappings>` when empty).
+- Builder's call: axes with an `AxisType` other than 1 stay inline and are listed (SubType mapping unverified).
+
 ## Left to the builder
 
 - Order of steps inside one run (NC task before axes, PLC project before instance).
