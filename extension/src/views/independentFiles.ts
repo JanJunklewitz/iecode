@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { promises as fs } from 'fs';
 import { WorkspaceState } from '../state';
-import { findPlanConflicts, findUnreferencedFiles, planSaveAllIndependent, SaveAllPlan, writeSaveAllPlan, writeSaveAllPlans } from '../core/independentFiles';
+import { findUnreferencedFiles, planSaveAllIndependent, SaveAllPlan, selectSaveAllBatch, writeSaveAllPlan, writeSaveAllPlans } from '../core/independentFiles';
 
 type Project = { tsproj: string; name: string };
 
@@ -86,7 +86,8 @@ async function saveAllEverywhere(state: WorkspaceState): Promise<void> {
       try { plans.push({ project, plan: await planSaveAllIndependent(project.tsproj, read) }); }
       catch (e) { failed.push(`${project.name} (${vscode.workspace.asRelativePath(project.tsproj)}): ${(e as Error).message}`); }
     }
-    const todo = plans.filter(p => p.plan.created.length);
+    const batch = selectSaveAllBatch(plans.map(p => p.plan));
+    const todo = plans.filter(p => batch.todo.includes(p.plan));
     if (!todo.length) {
       const msg = failed.length ? `nothing to save; failed: ${failed.join('; ')}` : 'every item of every system project is already stored in its own file.';
       (failed.length ? vscode.window.showWarningMessage : vscode.window.showInformationMessage)(`IECode: ${msg}`);
@@ -94,10 +95,9 @@ async function saveAllEverywhere(state: WorkspaceState): Promise<void> {
     }
     const dirty = dirtyAmong(todo.flatMap(p => [...p.plan.changed, ...p.plan.created].map(c => c.file)));
     if (dirty) throw new Error(`${path.basename(dirty)} has unsaved changes. Save or revert it first.`);
-    const conflicts = findPlanConflicts(todo.map(p => p.plan));
-    if (conflicts.length) {
+    if (batch.conflicts.length) {
       vscode.window.showErrorMessage('IECode: the system projects would write the same files; nothing was saved. Save them one by one.', {
-        modal: true, detail: listed(conflicts),
+        modal: true, detail: listed(batch.conflicts),
       });
       return;
     }

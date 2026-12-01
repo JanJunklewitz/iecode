@@ -269,7 +269,16 @@ export async function checkPlanUnchanged(plan: SaveAllPlan): Promise<void> {
 /** Writes several plans, after checking all of them: one that is out of date stops the batch before any write. */
 export async function writeSaveAllPlans(plans: SaveAllPlan[]): Promise<void> {
   for (const p of plans) await checkPlanUnchanged(p);
-  for (const p of plans) await writeSaveAllPlan(p);
+  const saved: string[] = [];
+  for (const p of plans) {
+    try {
+      await writeSaveAllPlan(p);
+    } catch (e) {
+      if (!saved.length) throw e;
+      throw new Error(`${(e as Error).message} Already saved: ${saved.length} system project${saved.length === 1 ? '' : 's'} (${saved.join(', ')}).`);
+    }
+    saved.push(p.tsproj);
+  }
 }
 
 /**
@@ -281,9 +290,13 @@ export async function writeSaveAllPlan(plan: SaveAllPlan): Promise<void> {
   await checkPlanUnchanged(plan);
   const staged: { tmp: string; file: string }[] = [];
   const done: string[] = [];
+  const madeDirs: string[] = [];
   try {
     for (const c of [...plan.created, ...plan.changed]) {
-      await fs.mkdir(path.dirname(c.file), { recursive: true });
+      const dir = path.dirname(c.file);
+      const first = await fs.mkdir(dir, { recursive: true });
+      // mkdir returns the topmost folder it created: that one and the ones below it on the way are new.
+      if (first) for (let d = dir; ; d = path.dirname(d)) { madeDirs.push(d); if (key(d) === key(first) || path.dirname(d) === d) break; }
       const tmp = path.join(path.dirname(c.file), `.${path.basename(c.file)}.${process.pid}-${staged.length}.iecode-tmp`);
       staged.push({ tmp, file: c.file });
       await fs.writeFile(tmp, c.text, 'utf8');
@@ -293,11 +306,23 @@ export async function writeSaveAllPlan(plan: SaveAllPlan): Promise<void> {
       done.push(s.file);
     }
   } catch (e) {
-    const partly = done.length ? ` Already written: ${done.join(', ')}.` : ' Nothing was written.';
+    for (const s of staged) await fs.rm(s.tmp, { force: true }).catch(() => undefined);
+    // The folders this write created and left empty go again, the deepest first (rmdir keeps a folder with files).
+    for (const d of madeDirs.sort((a, b) => b.length - a.length)) await fs.rmdir(d).catch(() => undefined);
+    const partly = done.length ? ` Already written: ${done.join(', ')}.` : ` Nothing of ${plan.tsproj} was written.`;
     throw new Error(`${(e as Error).message}${partly}`);
   } finally {
     for (const s of staged) await fs.rm(s.tmp, { force: true }).catch(() => undefined);
   }
+}
+
+/**
+ * The plans of a Save Everything batch that have something to save, and the conflicts between them. A plan with
+ * nothing to save takes part in the conflicts too: the files its project references must stay as they are.
+ */
+export function selectSaveAllBatch(plans: SaveAllPlan[]): { todo: SaveAllPlan[]; conflicts: string[] } {
+  const todo = plans.filter(p => p.created.length);
+  return { todo, conflicts: findPlanConflicts(plans) };
 }
 
 /**

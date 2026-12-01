@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, promises as fs } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { checkPlanUnchanged, findPlanConflicts, findUnreferencedFiles, MAX_XTI_PATH, planSaveAllIndependent, writeSaveAllPlan, writeSaveAllPlans } from '../src/core/independentFiles';
+import { checkPlanUnchanged, findPlanConflicts, findUnreferencedFiles, MAX_XTI_PATH, planSaveAllIndependent, selectSaveAllBatch, writeSaveAllPlan, writeSaveAllPlans } from '../src/core/independentFiles';
 import { readProject, buildTree, treeToYaml } from '../src/core/iotree';
 
 const read = (f: string) => fs.readFile(f, 'utf8').catch(() => undefined);
@@ -913,6 +913,40 @@ test('save all: several plans are all checked before any of them is written', as
     await assert.rejects(writeSaveAllPlans(plans), /NC\.xti changed since the plan was made/);
     assert.equal(readFileSync(join(one, '_Config', 'NC', 'NC.xti'), 'utf8'), NC_XTI);
     assert.ok(!existsSync(join(one, '_Config', 'NC', 'Axes')));
+  } finally {
+    rmSync(one, { recursive: true, force: true });
+    rmSync(two, { recursive: true, force: true });
+  }
+});
+
+test('save all: a project with nothing to save still protects the files it references from the batch', async () => {
+  const dir = plcProject();
+  try {
+    const a = join(dir, 'Sys2.tsproj'), b = join(dir, 'Sys.tsproj');
+    writeFileSync(a, PLC_TSPROJ.replace(/\t\t\t<Project Name="Plc2"[\s\S]*?<\/Project>\n/, '\t\t\t<Project File="Plc2.xti"/>\n'));
+    const pa = await planSaveAllIndependent(a, read), pb = await planSaveAllIndependent(b, read);
+    assert.equal(pa.created.length, 0);
+    const batch = selectSaveAllBatch([pa, pb]);
+    assert.deepEqual(batch.todo, [pb]);
+    assert.ok(batch.conflicts.includes(`${join(dir, '_Config', 'PLC', 'Plc2.xti')}: created by ${b}, but ${a} references it`), batch.conflicts.join('\n'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: a failed write names the projects already saved and removes the empty folders it created', async () => {
+  const one = ncProject(), two = mkdtempSync(join(tmpdir(), 'iecode-indep-'));
+  try {
+    const good = await planSaveAllIndependent(join(one, 'Sys.tsproj'), read);
+    writeFileSync(join(two, 'blocker'), 'x');
+    const bad = { created: [{ file: join(two, 'New', 'Sub', 'a.xti'), text: 'a' }, { file: join(two, 'blocker', 'b.xti'), text: 'b' }],
+      changed: [], replaced: [], skipped: [], warnings: [], expected: [], tsproj: join(two, 'Other.tsproj'), referenced: [] };
+    await assert.rejects(writeSaveAllPlans([good, bad]), (e: Error) => {
+      assert.match(e.message, /Nothing of .*Other\.tsproj was written\. Already saved: 1 system project \(.*Sys\.tsproj\)\.$/);
+      return true;
+    });
+    assert.ok(existsSync(join(one, '_Config', 'NC', 'Axes', 'Axis A.xti')));
+    assert.ok(!existsSync(join(two, 'New')), 'the folders the failed write created are gone');
   } finally {
     rmSync(one, { recursive: true, force: true });
     rmSync(two, { recursive: true, force: true });
