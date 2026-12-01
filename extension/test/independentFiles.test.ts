@@ -695,3 +695,59 @@ test('save all: an NC file keeps its byte order mark', async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('save all: a relative owner name with $ characters moves literally', async () => {
+  const dir = ncProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    writeFileSync(join(dir, '_Config', 'NC', 'NC.xti'), NC_XTI.replace('<OwnerA Name="Axes^Axis A">', () => '<OwnerA Name="Axes^Axis A^Sub$&amp;$1$$">'));
+    const links = async () => (await readProject(tsproj, read)).links.map(l => `${l.left} <-> ${l.right}`).sort();
+    const before = await links();
+    await writeSaveAllPlan(await planSaveAllIndependent(tsproj, read));
+    assert.ok(readFileSync(join(dir, '_Config', 'NC', 'Axes', 'Axis A.xti'), 'utf8').includes('\t\t<OwnerA Name="Sub$&amp;$1$$">\n'));
+    assert.deepEqual(await links(), before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: a nameless axis stays inline and is listed, the other axes move', async () => {
+  const dir = ncProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    writeFileSync(join(dir, '_Config', 'NC', 'NC.xti'), NC_XTI.replace('<Name>Axis A</Name>', '<Name></Name>'));
+    const plan = await planSaveAllIndependent(tsproj, read);
+    assert.deepEqual(plan.created.map(c => c.file), [join(dir, '_Config', 'NC', 'Axes', 'Axis B.xti')]);
+    assert.match(plan.skipped.join('\n'), /^Axis 2 in .*NC\.xti: it has no name$/m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: a nameless PLC instance stays inline and is listed, the rest moves', async () => {
+  const dir = opcUaProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    writeFileSync(join(dir, '_Config', 'PLC', 'Plc.xti'), PLC.replace('\t\t\t<Name>Plc Instance</Name>\n', ''));
+    const plan = await planSaveAllIndependent(tsproj, read);
+    assert.ok(!plan.created.some(c => c.file.includes('Instance')));
+    assert.ok(plan.created.some(c => c.file.endsWith('Server@Host.xti')));
+    assert.match(plan.skipped.join('\n'), /^PLC instance in .*Plc\.xti: it has no name$/m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: a PLC project in the .tsproj whose instance cannot move stays there as a whole', async () => {
+  const dir = plcProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    writeFileSync(tsproj, PLC_TSPROJ.replace('\t\t\t\t\t<Name>Plc2 Instance</Name>\n', ''));
+    const plan = await planSaveAllIndependent(tsproj, read);
+    assert.deepEqual(plan.created, []);
+    assert.deepEqual(plan.changed, []);
+    assert.match(plan.skipped.join('\n'), /^PLC project Plc2: its instance cannot move \(it has no name\)$/m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

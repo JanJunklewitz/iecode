@@ -155,6 +155,11 @@ export async function readIoLinkStructure(tsproj: string, read: FileReader): Pro
 // ---------------------------------------------------------------------------------------------
 // Independent project file
 
+/** An item that cannot move into its own file; a plan lists it with `reason` and leaves it inline. */
+export class NotMovableError extends Error {
+  constructor(message: string, readonly reason: string) { super(message); }
+}
+
 export interface Extraction {
   /** The parent file with the box replaced by a reference. */
   parent: string;
@@ -203,7 +208,7 @@ export function extractBox(parentSrc: string, parentFile: string, offset: number
   const doc: Doc = { src, root };
   const nameNode = child(box, 'Name');
   const name = text(doc, nameNode);
-  if (!nameNode || !name || name === '__FILENAME__') throw new Error('The box has no name.');
+  if (!nameNode || !name || name === '__FILENAME__') throw new NotMovableError('The box has no name.', 'it has no name');
 
   // Folder: one per file and per inline box or object on the way (see iotree addFile); the file's own item (a
   // child of the root, named __FILENAME__) is the file itself, not a folder.
@@ -251,7 +256,7 @@ export function extractPlcInstance(parentSrc: string, parentFile: string, prune 
   const doc: Doc = { src, root };
   const nameNode = child(inst, 'Name');
   const name = text(doc, nameNode);
-  if (!nameNode || !name || name === '__FILENAME__') throw new Error('The PLC instance has no name.');
+  if (!nameNode || !name || name === '__FILENAME__') throw new NotMovableError('The PLC instance has no name.', 'it has no name');
   const fileName = toFileName(name) + '.xti';
   const eol = src.includes('\r\n') ? '\r\n' : '\n';
 
@@ -261,7 +266,7 @@ export function extractPlcInstance(parentSrc: string, parentFile: string, prune 
   const ownerLines = owners.map(o => {
     const rest = o.attrs.Name!.slice(name.length + 1);
     const tag = src.slice(o.start, o.innerStart === o.end ? o.end : o.innerStart);
-    return '\t\t' + tag.replace(/\sName="[^"]*"/, rest ? ` Name="${escapeAttr(rest)}"` : '') + src.slice(o.start + tag.length, o.end);
+    return '\t\t' + tag.replace(/\sName="[^"]*"/, () => (rest ? ` Name="${escapeAttr(rest)}"` : '')) + src.slice(o.start + tag.length, o.end);
   });
   const tail = ownerLines.length ? ['\t<Mappings>', ...ownerLines, '\t</Mappings>'] : [];
   const rootTag = src.slice(root.start, root.innerStart).replace(/\sClassName="[^"]*"/, ' ClassName="CTComPlcObjDef"').replace(/\sSubType="[^"]*"/, '');
@@ -297,7 +302,7 @@ export function extractPlcProject(tsprojSrc: string, tsprojFile: string, offset:
   const owners = (mappings?.children ?? []).filter(o => o.name === 'OwnerA' && o.attrs.Name?.startsWith(prefix));
   const ownerLines = owners.map(o => {
     const tag = src.slice(o.start, o.innerStart === o.end ? o.end : o.innerStart);
-    return '\t\t' + tag.replace(/\sName="[^"]*"/, ` Name="${escapeAttr(o.attrs.Name!.slice(prefix.length))}"`) + src.slice(o.start + tag.length, o.end);
+    return '\t\t' + tag.replace(/\sName="[^"]*"/, () => ` Name="${escapeAttr(o.attrs.Name!.slice(prefix.length))}"`) + src.slice(o.start + tag.length, o.end);
   });
   const tail = ownerLines.length ? ['\t<Mappings>', ...ownerLines, '\t</Mappings>'] : [];
   // TwinCAT keeps the root attributes of the .tsproj but TcVersionFixed.
@@ -327,7 +332,7 @@ export function extractNcAxis(ncSrc: string, ncFile: string, offset: number, pru
   const doc: Doc = { src, root };
   const nameNode = child(axis, 'Name');
   const name = text(doc, nameNode);
-  if (!nameNode || !name || name === '__FILENAME__') throw new Error('The axis has no name.');
+  if (!nameNode || !name || name === '__FILENAME__') throw new NotMovableError('The axis has no name.', 'it has no name');
   const fileName = toFileName(name) + '.xti';
   const eol = src.includes('\r\n') ? '\r\n' : '\n';
 
@@ -338,7 +343,7 @@ export function extractNcAxis(ncSrc: string, ncFile: string, offset: number, pru
   const ownerLines = owners.map(o => {
     const rest = o.attrs.Name!.slice(prefix.length + 1);
     const tag = src.slice(o.start, o.innerStart === o.end ? o.end : o.innerStart);
-    return '\t\t' + tag.replace(/\sName="[^"]*"/, rest ? ` Name="${escapeAttr(rest)}"` : '') + src.slice(o.start + tag.length, o.end);
+    return '\t\t' + tag.replace(/\sName="[^"]*"/, () => (rest ? ` Name="${escapeAttr(rest)}"` : '')) + src.slice(o.start + tag.length, o.end);
   });
   const tail = ownerLines.length ? ['\t<Mappings>', ...ownerLines, '\t</Mappings>'] : [];
   const rootTag = src.slice(root.start, root.innerStart).replace(/\sSubType="[^"]*"/, '').replace(/\sClassName="[^"]*"/, ' ClassName="CNcAxisDef" SubType="1"');

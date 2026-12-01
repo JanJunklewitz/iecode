@@ -13,7 +13,7 @@ import * as path from 'path';
 import { promises as fs } from 'fs';
 import { parseXml, XNode, child } from '../xml';
 import { FileReader, hasAncestor, isItemNode, linkFileSet, text, walk } from './iotree';
-import { extractBox, extractNcAxis, extractPlcInstance, extractPlcProject, pruneUnused, unsupportedItem } from './iolinkmasters';
+import { Extraction, extractBox, extractNcAxis, extractPlcInstance, extractPlcProject, NotMovableError, pruneUnused, unsupportedItem } from './iolinkmasters';
 
 export interface FileText { file: string; text: string }
 
@@ -41,6 +41,11 @@ const tooLong = (file: string) => {
   const n = path.resolve(file).length;
   return n > MAX_XTI_PATH ? `its file path would have ${n} characters, TwinCAT handles at most ${MAX_XTI_PATH}; shorten the name` : undefined;
 };
+
+/** Runs an extraction; for an item that cannot move (see NotMovableError) the reason instead. */
+function attempt(extract: () => Extraction): Extraction | string {
+  try { return extract(); } catch (e) { if (e instanceof NotMovableError) return e.reason; throw e; }
+}
 
 function rootOf(src: string): XNode | undefined {
   return parseXml(src.replace(/^﻿/, '')).children.find(c => !c.name.startsWith('?'));
@@ -103,7 +108,8 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
       const unsupported = unsupportedItem(box);
       if (unsupported) { skipped.push(`${name} in ${rel(entry.file)}: ${unsupported}`); continue; }
       // Offsets of boxes before this one are unchanged: the boxes are handled from the end of the file.
-      const x = extractBox(src, entry.file, box.start, false);
+      const x = attempt(() => extractBox(src, entry.file, box.start, false));
+      if (typeof x === 'string') { skipped.push(`${name} in ${rel(entry.file)}: ${x}`); continue; }
       const long = tooLong(x.file);
       if (long) { skipped.push(`${name} in ${rel(entry.file)}: ${long}`); continue; }
       const xk = key(x.file);
@@ -133,30 +139,35 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
       const name = `PLC project ${p.attrs.Name ?? '?'}`;
       if (!p.attrs.Name) { skipped.push(`${name}: it has no name`); continue; }
       // Offsets of projects before this one are unchanged: the projects are handled from the end of the file.
-      const x = extractPlcProject(src, tsproj, p.start, false);
+      const x = attempt(() => extractPlcProject(src, tsproj, p.start, false));
+      if (typeof x === 'string') { skipped.push(`${name}: ${x}`); continue; }
       const long = tooLong(x.file);
       if (long) { skipped.push(`${name}: ${long}`); continue; }
       const xk = key(x.file);
       if (texts.has(xk)) throw new Error(`Two items would be saved as ${rel(x.file)}. Rename one of them first.`);
       if (referenced.has(xk)) throw new Error(`${rel(x.file)} is already referenced by another item. Rename the PLC project first.`);
+      // The instance moves on to _Config/<project>; one that cannot keeps the whole project in the .tsproj.
+      const inst = child(p, 'Instance');
+      let y: Extraction | undefined;
+      if (inst && inst.attrs.File === undefined) {
+        const r = attempt(() => extractPlcInstance(x.content, x.file));
+        const why = typeof r === 'string' ? r : tooLong(r.file);
+        if (why) { skipped.push(`${name}: its instance cannot move (${why})`); continue; }
+        y = r as Extraction;
+        const yk = key(y.file);
+        if (texts.has(yk) || yk === xk) throw new Error(`Two items would be saved as ${rel(y.file)}. Rename one of them first.`);
+        if (referenced.has(yk)) throw new Error(`${rel(y.file)} is already referenced by another item. Rename the PLC instance first.`);
+      }
       if (await read(x.file) !== undefined) replaced.push(x.file);
-      const c = { file: x.file, text: x.content };
+      const c = { file: x.file, text: y ? y.parent : x.content };
       created.push(c);
       texts.set(xk, c);
       src = x.parent;
-      const inst = child(p, 'Instance');
-      if (!inst || inst.attrs.File !== undefined) continue;
-      const y = extractPlcInstance(x.content, x.file);
-      const instLong = tooLong(y.file);
-      if (instLong) { skipped.push(`PLC instance in ${rel(x.file)}: ${instLong}`); continue; }
-      const yk = key(y.file);
-      if (texts.has(yk)) throw new Error(`Two items would be saved as ${rel(y.file)}. Rename one of them first.`);
-      if (referenced.has(yk)) throw new Error(`${rel(y.file)} is already referenced by another item. Rename the PLC instance first.`);
+      if (!y) continue;
       if (await read(y.file) !== undefined) replaced.push(y.file);
-      c.text = y.parent;
       const ci = { file: y.file, text: y.content };
       created.push(ci);
-      texts.set(yk, ci);
+      texts.set(key(y.file), ci);
     }
     if (src !== tsprojText) {
       texts.set(tsprojKey, { file: path.resolve(tsproj), text: pruneUnused(src) });
@@ -168,7 +179,9 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
     const plc = root?.name === 'TcSmItem' ? child(root, 'Project') : undefined;
     const inst = plc && child(plc, 'Instance');
     if (!inst || inst.attrs.File !== undefined) continue;
-    const x = extractPlcInstance((await read(f.path)) ?? f.doc.src, f.path);
+    const raw = (await read(f.path)) ?? f.doc.src;
+    const x = attempt(() => extractPlcInstance(raw, f.path));
+    if (typeof x === 'string') { skipped.push(`PLC instance in ${rel(f.path)}: ${x}`); continue; }
     const long = tooLong(x.file);
     if (long) { skipped.push(`PLC instance in ${rel(f.path)}: ${long}`); continue; }
     const xk = key(x.file);
@@ -201,7 +214,8 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
       const name = text({ src: src.replace(/^﻿/, ''), root }, child(axis, 'Name')) || `Axis ${axis.attrs.Id ?? '?'}`;
       if (axis.attrs.AxisType !== '1') { skipped.push(`${name} in ${rel(f.path)}: AxisType ${axis.attrs.AxisType ?? '?'} is not supported`); continue; }
       // Offsets of axes before this one are unchanged: the axes are handled from the end of the file.
-      const x = extractNcAxis(src, f.path, axis.start, false);
+      const x = attempt(() => extractNcAxis(src, f.path, axis.start, false));
+      if (typeof x === 'string') { skipped.push(`${name} in ${rel(f.path)}: ${x}`); continue; }
       const long = tooLong(x.file);
       if (long) { skipped.push(`${name} in ${rel(f.path)}: ${long}`); continue; }
       const xk = key(x.file);
