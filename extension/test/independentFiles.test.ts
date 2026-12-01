@@ -683,3 +683,15 @@ test('save all: a MappingInfo stays in NC.xti when every axis link owner moves',
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('save all: an NC file keeps its byte order mark', async () => {
+  const dir = ncProject();
+  try {
+    const nc = join(dir, '_Config', 'NC', 'NC.xti');
+    writeFileSync(nc, '﻿' + NC_XTI);
+    await writeSaveAllPlan(await planSaveAllIndependent(join(dir, 'Sys.tsproj'), read));
+    assert.ok(readFileSync(nc, 'utf8').startsWith('﻿<?xml'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

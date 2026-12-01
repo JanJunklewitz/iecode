@@ -79,7 +79,7 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
   const tsprojKey = key(tsproj);
   for (const f of files) {
     if (f.category !== 'IO' || key(f.path) === tsprojKey) continue;
-    texts.set(key(f.path), { file: f.path, text: f.doc.src });
+    texts.set(key(f.path), { file: f.path, text: (await read(f.path)) ?? f.doc.src });
   }
   // Devices still inline in the .tsproj stay there: moving a device needs the .tsproj rewritten.
   const project = files.find(f => key(f.path) === tsprojKey)?.doc;
@@ -168,7 +168,7 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
     const plc = root?.name === 'TcSmItem' ? child(root, 'Project') : undefined;
     const inst = plc && child(plc, 'Instance');
     if (!inst || inst.attrs.File !== undefined) continue;
-    const x = extractPlcInstance(f.doc.src, f.path);
+    const x = extractPlcInstance((await read(f.path)) ?? f.doc.src, f.path);
     const long = tooLong(x.file);
     if (long) { skipped.push(`PLC instance in ${rel(f.path)}: ${long}`); continue; }
     const xk = key(x.file);
@@ -195,7 +195,8 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
     const ncNode = root?.name === 'TcSmItem' ? child(root, 'NC') : undefined;
     if (!root || !ncNode) continue;
     const axes = ncNode.children.filter(a => a.name === 'Axis' && a.attrs.File === undefined).sort((a, b) => b.start - a.start);
-    let src = f.doc.src;
+    const raw = (await read(f.path)) ?? f.doc.src;
+    let src = raw;
     for (const axis of axes) {
       const name = text({ src: src.replace(/^﻿/, ''), root }, child(axis, 'Name')) || `Axis ${axis.attrs.Id ?? '?'}`;
       if (axis.attrs.AxisType !== '1') { skipped.push(`${name} in ${rel(f.path)}: AxisType ${axis.attrs.AxisType ?? '?'} is not supported`); continue; }
@@ -212,7 +213,7 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
       texts.set(xk, c);
       src = x.parent;
     }
-    if (src !== f.doc.src) {
+    if (src !== raw) {
       // Once per file, after its axes moved: pruning shifts the offsets of everything below <DataTypes>.
       const k = key(f.path);
       texts.set(k, { file: f.path, text: pruneUnused(src) });
