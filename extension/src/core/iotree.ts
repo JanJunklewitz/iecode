@@ -57,6 +57,16 @@ function load(src: string): Doc {
 const fromFileName = (file: string) => path.basename(file, path.extname(file)).replace(/%_([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
 export const toFileName = (name: string) => name.replace(/[\\/:*?"<>|]/g, c => '%_' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
 
+/**
+ * The folder of a PLC instance file: TwinCAT keeps it under _Config/<project name>, which is the folder of the
+ * project file (_Config/PLC/Plc.xti) only when the project is named like it.
+ */
+export function plcInstanceDir(projectFile: string, projectName: string): string {
+  const dir = path.dirname(projectFile);
+  const name = toFileName(projectName);
+  return path.basename(dir).toLowerCase() === name.toLowerCase() ? dir : path.join(path.dirname(dir), name);
+}
+
 function itemName(doc: Doc, file: string): string {
   const own = doc.root?.children.map(c => child(c, 'Name')).find(n => n);
   const name = text(doc, own);
@@ -70,9 +80,14 @@ function fileReferences(doc: Doc, isProject: boolean): XNode[] {
   return all.filter(e => e.attrs.File !== undefined && e.name !== 'AdditionalTmcFile' && (isProject || !hasAncestor(e, 'Mappings')));
 }
 
-async function addFile(file: string, category: string, parentItemPath: string | undefined, ctx: SetContext): Promise<void> {
-  const src = await ctx.read(file);
-  if (src === undefined) { ctx.warnings.push(`Referenced file not found: ${path.relative(ctx.dir, file)}`); return; }
+/** Loads `file` (its text `known` if already read) and the files it references. */
+async function addFile(file: string, category: string, parentItemPath: string | undefined, ctx: SetContext, known?: string): Promise<void> {
+  const src = known ?? await ctx.read(file);
+  if (src === undefined) {
+    ctx.missing.push(path.resolve(file));
+    ctx.warnings.push(`Referenced file not found: ${path.relative(ctx.dir, file)}`);
+    return;
+  }
   const full = path.resolve(file);
   if (ctx.visited.has(full.toLowerCase())) return;
   ctx.visited.add(full.toLowerCase());
@@ -105,21 +120,42 @@ async function addFile(file: string, category: string, parentItemPath: string | 
       dir = path.join(path.dirname(full), 'Axes');
       inline.unshift('Axes');
     }
-    // A PLC project keeps its instance file next to itself (_Config/PLC/Plc Instance.xti).
-    if (category === 'PLC' && el.name === 'Instance') dir = path.dirname(full);
+    // A PLC project keeps its instance file in the folder named after it (_Config/Plc/Plc Instance.xti).
+    if (category === 'PLC' && el.name === 'Instance') {
+      dir = plcInstanceDir(full, (doc.root && child(doc.root, 'Project')?.attrs.Name) ?? name);
+      // The first version of IECode's save all wrote it next to the project file instead: read from there as long
+      // as the file TwinCAT reads is absent.
+      const canonical = path.join(dir, el.attrs.File), legacy = path.join(path.dirname(full), el.attrs.File);
+      if (canonical.toLowerCase() !== legacy.toLowerCase()) {
+        const rel = (f: string) => path.relative(ctx.dir, f);
+        const [own, old] = [await ctx.read(canonical), await ctx.read(legacy)];
+        if (old !== undefined && own === undefined) {
+          ctx.warnings.push(`PLC instance ${rel(legacy)} found next to its project file; TwinCAT expects it in ${rel(dir)}`);
+          ctx.missing.push(canonical);
+          await addFile(legacy, category, [itemPath, ...inline].join('^'), ctx, old);
+          continue;
+        }
+        if (old !== undefined) ctx.warnings.push(`PLC instance ${rel(legacy)} is ignored: TwinCAT reads ${rel(canonical)}`);
+        await addFile(canonical, category, [itemPath, ...inline].join('^'), ctx, own);
+        continue;
+      }
+    }
     await addFile(path.join(dir, el.attrs.File), category, [itemPath, ...inline].join('^'), ctx);
   }
 }
 
-interface SetContext { dir: string; read: FileReader; visited: Set<string>; files: LinkFile[]; warnings: string[] }
+interface SetContext { dir: string; read: FileReader; visited: Set<string>; files: LinkFile[]; warnings: string[]; missing: string[] }
 
-/** The .tsproj and every .xti it references, with the item path its relative owner names start from. */
-export async function linkFileSet(tsproj: string, read: FileReader, warnings: string[]): Promise<LinkFile[]> {
+/**
+ * The .tsproj and every .xti it references, with the item path its relative owner names start from. `missing`
+ * receives the absolute paths of referenced files that do not exist where TwinCAT reads them.
+ */
+export async function linkFileSet(tsproj: string, read: FileReader, warnings: string[], missing: string[] = []): Promise<LinkFile[]> {
   const full = path.resolve(tsproj);
   const src = await read(full);
   if (src === undefined) return [];
   const doc = load(src);
-  const ctx: SetContext = { dir: path.dirname(full), read, visited: new Set([full.toLowerCase()]), files: [{ path: full, doc }], warnings };
+  const ctx: SetContext = { dir: path.dirname(full), read, visited: new Set([full.toLowerCase()]), files: [{ path: full, doc }], warnings, missing };
   for (const el of fileReferences(doc, true)) {
     const category = el.name === 'NC' ? 'NC' : CATEGORY_BY_PARENT[el.parent?.name ?? ''];
     if (!category) continue;
@@ -128,8 +164,11 @@ export async function linkFileSet(tsproj: string, read: FileReader, warnings: st
   return ctx.files;
 }
 
+/** An owner name that starts with its tree (TIID^, TIPC^ …); any other is relative to the item of its file. */
+export const isAbsoluteOwner = (raw: string) => /^TI[A-Z]+\^/.test(raw);
+
 function resolveOwner(raw: string, itemPath: string | undefined): string {
-  if (/^TI[A-Z]+\^/.test(raw) || !itemPath) return raw;
+  if (isAbsoluteOwner(raw) || !itemPath) return raw;
   return raw === '' ? itemPath : `${itemPath}^${raw}`;
 }
 const joinSide = (owner: string, v: string) => (owner ? `${owner}^${v}` : v);

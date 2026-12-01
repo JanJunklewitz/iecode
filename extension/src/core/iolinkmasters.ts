@@ -11,7 +11,7 @@
 
 import * as path from 'path';
 import { parseXml, XNode, child, escapeAttr } from '../xml';
-import { Doc, FileReader, HwLink, LinkFile, hasAncestor, isItemNode, linkFileSet, shortName, snapshotOf, text, toFileName, walk } from './iotree';
+import { Doc, FileReader, HwLink, LinkFile, hasAncestor, isAbsoluteOwner, isItemNode, linkFileSet, plcInstanceDir, shortName, snapshotOf, text, toFileName, walk } from './iotree';
 
 export interface IoLinkDevice {
   vendor?: string;
@@ -155,6 +155,11 @@ export async function readIoLinkStructure(tsproj: string, read: FileReader): Pro
 // ---------------------------------------------------------------------------------------------
 // Independent project file
 
+/** An item that cannot move into its own file; a plan lists it with `reason` and leaves it inline. */
+export class NotMovableError extends Error {
+  constructor(message: string, readonly reason: string) { super(message); }
+}
+
 export interface Extraction {
   /** The parent file with the box replaced by a reference. */
   parent: string;
@@ -203,7 +208,7 @@ export function extractBox(parentSrc: string, parentFile: string, offset: number
   const doc: Doc = { src, root };
   const nameNode = child(box, 'Name');
   const name = text(doc, nameNode);
-  if (!nameNode || !name || name === '__FILENAME__') throw new Error('The box has no name.');
+  if (!nameNode || !name || name === '__FILENAME__') throw new NotMovableError('The box has no name.', 'it has no name');
 
   // Folder: one per file and per inline box or object on the way (see iotree addFile); the file's own item (a
   // child of the root, named __FILENAME__) is the file itself, not a folder.
@@ -237,8 +242,8 @@ export function extractBox(parentSrc: string, parentFile: string, offset: number
 }
 
 /**
- * Moves the inline instance of the PLC project file `parentFile` (_Config/PLC/Plc.xti) into its own .xti next to
- * it (Plc Instance.xti), as TwinCAT does. The instance takes its data types and the links it owns along; their
+ * Moves the inline instance of the PLC project file `parentFile` (_Config/PLC/Plc.xti) into its own .xti in
+ * _Config/<project name> (Plc Instance.xti), as TwinCAT does. The instance takes its data types and the links it owns along; their
  * owner names become relative to the instance file.
  */
 export function extractPlcInstance(parentSrc: string, parentFile: string, prune = true): Extraction {
@@ -251,28 +256,119 @@ export function extractPlcInstance(parentSrc: string, parentFile: string, prune 
   const doc: Doc = { src, root };
   const nameNode = child(inst, 'Name');
   const name = text(doc, nameNode);
-  if (!nameNode || !name || name === '__FILENAME__') throw new Error('The PLC instance has no name.');
+  if (!nameNode || !name || name === '__FILENAME__') throw new NotMovableError('The PLC instance has no name.', 'it has no name');
   const fileName = toFileName(name) + '.xti';
   const eol = src.includes('\r\n') ? '\r\n' : '\n';
 
   // Links: the owners named after the instance ('Plc Instance', 'Plc Instance^…') move with it.
   const mappings = child(root, 'Mappings');
   const owners = (mappings?.children ?? []).filter(o => o.name === 'OwnerA' && (o.attrs.Name === name || o.attrs.Name?.startsWith(name + '^')));
+  onlyAbsoluteOwnersB(owners);
   const ownerLines = owners.map(o => {
     const rest = o.attrs.Name!.slice(name.length + 1);
     const tag = src.slice(o.start, o.innerStart === o.end ? o.end : o.innerStart);
-    return '\t\t' + tag.replace(/\sName="[^"]*"/, rest ? ` Name="${escapeAttr(rest)}"` : '') + src.slice(o.start + tag.length, o.end);
+    return '\t\t' + tag.replace(/\sName="[^"]*"/, () => (rest ? ` Name="${escapeAttr(rest)}"` : '')) + src.slice(o.start + tag.length, o.end);
   });
   const tail = ownerLines.length ? ['\t<Mappings>', ...ownerLines, '\t</Mappings>'] : [];
   const rootTag = src.slice(root.start, root.innerStart).replace(/\sClassName="[^"]*"/, ' ClassName="CTComPlcObjDef"').replace(/\sSubType="[^"]*"/, '');
   const content = itemFile(src, root, rootTag, movedBody(src, inst, fileNameCut(name, nameNode), indentOf(src, inst)), tail, eol, bom);
 
   // The parent: the links leave first (they follow the instance), then the instance becomes its reference.
-  const all = (mappings?.children ?? []).filter(o => o.name === 'OwnerA');
   if (mappings && mappings.start < inst.start && owners.length) throw new Error(`${path.basename(parentFile)}: links before the PLC project are not supported.`);
-  let parent = cutLines(src, mappings && owners.length && owners.length === all.length ? [mappings] : owners);
+  let parent = cutLines(src, mappings && owners.length && owners.length === mappings.children.length ? [mappings] : owners);
   parent =parent.slice(0, inst.start) + `<Instance File="${escapeAttr(fileName)}"/>` + parent.slice(inst.end);
-  return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(path.dirname(parentFile), fileName), content };
+  return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(plcInstanceDir(parentFile, project.attrs.Name ?? path.basename(parentFile, path.extname(parentFile))), fileName), content };
+}
+
+/**
+ * Moves the inline PLC project at `offset` of the .tsproj `tsprojFile` into _Config/PLC/<project>.xti, as TwinCAT
+ * does. The project takes its data types and the links of the .tsproj it owns (TIPC^<project>^…) along, their owner
+ * names relative to the project file; its instance stays inline (see extractPlcInstance). `prune` as for extractBox.
+ */
+export function extractPlcProject(tsprojSrc: string, tsprojFile: string, offset: number, prune = true): Extraction {
+  const bom = tsprojSrc.startsWith('﻿') ? '﻿' : '';
+  const src = bom ? tsprojSrc.slice(1) : tsprojSrc;
+  const root = parseXml(src).children.find(c => !c.name.startsWith('?'));
+  if (!root || root.name !== 'TcSmProject') throw new Error(`${path.basename(tsprojFile)} is not a TwinCAT project file (.tsproj).`);
+  const project = [...walk(root)].find(n => n.name === 'Project' && n.parent?.name === 'Plc' && n.start === offset);
+  if (!project) throw new Error(`No PLC project at offset ${offset} of ${path.basename(tsprojFile)}; reload and try again.`);
+  const name = project.attrs.Name;
+  if (project.attrs.File !== undefined || !name) throw new Error('The PLC project is already stored in its own file.');
+  const fileName = toFileName(name) + '.xti';
+  const eol = src.includes('\r\n') ? '\r\n' : '\n';
+
+  // Links: the owners of the project's items (TIPC^Plc^Plc Instance) move with it, relative to the project file.
+  const prefix = `TIPC^${name}^`;
+  const mappings = child(root, 'Mappings');
+  const owners = (mappings?.children ?? []).filter(o => o.name === 'OwnerA' && o.attrs.Name?.startsWith(prefix));
+  onlyAbsoluteOwnersB(owners);
+  const ownerLines = owners.map(o => {
+    const tag = src.slice(o.start, o.innerStart === o.end ? o.end : o.innerStart);
+    return '\t\t' + tag.replace(/\sName="[^"]*"/, () => ` Name="${escapeAttr(o.attrs.Name!.slice(prefix.length))}"`) + src.slice(o.start + tag.length, o.end);
+  });
+  const tail = ownerLines.length ? ['\t<Mappings>', ...ownerLines, '\t</Mappings>'] : [];
+  // TwinCAT keeps the root attributes of the .tsproj but TcVersionFixed.
+  const rootTag = src.slice(root.start, root.innerStart).replace(/^<TcSmProject/, '<TcSmItem').replace(/\s+(?:TcVersionFixed|ClassName)="[^"]*"/g, '').replace(/\s*>$/, ' ClassName="CNestedPlcProjDef">');
+  const content = itemFile(src, root, rootTag, movedBody(src, project, [], indentOf(src, project)), tail, eol, bom);
+
+  // The .tsproj: the links leave first (they follow the project), then the project becomes its reference.
+  if (mappings && mappings.start < project.start && owners.length) throw new Error(`${path.basename(tsprojFile)}: links before the PLC project are not supported.`);
+  let parent = cutLines(src, mappings && owners.length && owners.length === mappings.children.length ? [mappings] : owners);
+  parent = parent.slice(0, project.start) + `<Project File="${escapeAttr(fileName)}"/>` + parent.slice(project.end);
+  return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(path.dirname(tsprojFile), '_Config', 'PLC', fileName), content };
+}
+
+/**
+ * Moves the inline axis at `offset` of the NC file `ncFile` (_Config/NC/NC.xti) into _Config/NC/Axes/<axis>.xti, as
+ * TwinCAT does. The axis takes its data types and the links the NC file owns for it (Axes^<axis>^…) along, their
+ * owner names relative to the axis file. `prune` as for extractBox.
+ */
+export function extractNcAxis(ncSrc: string, ncFile: string, offset: number, prune = true): Extraction {
+  const bom = ncSrc.startsWith('﻿') ? '﻿' : '';
+  const src = bom ? ncSrc.slice(1) : ncSrc;
+  const root = itemRoot(src, ncFile);
+  const axis = [...walk(root)].find(n => n.name === 'Axis' && n.parent?.name === 'NC' && n.start === offset);
+  if (!axis) throw new Error(`No axis at offset ${offset} of ${path.basename(ncFile)}; reload and try again.`);
+  if (axis.attrs.File !== undefined) throw new Error('The axis is already stored in its own file.');
+  if (axis.attrs.AxisType !== '1') throw new Error(`Only axes of AxisType 1 can be saved as an independent file here (AxisType ${axis.attrs.AxisType ?? '?'} is not supported).`);
+  const doc: Doc = { src, root };
+  const nameNode = child(axis, 'Name');
+  const name = text(doc, nameNode);
+  if (!nameNode || !name || name === '__FILENAME__') throw new NotMovableError('The axis has no name.', 'it has no name');
+  const fileName = toFileName(name) + '.xti';
+  const eol = src.includes('\r\n') ? '\r\n' : '\n';
+
+  // Links: the owners named after the axis ('Axes^Axis 1', 'Axes^Axis 1^…') move with it.
+  const prefix = `Axes^${name}`;
+  const mappings = child(root, 'Mappings');
+  const owners = (mappings?.children ?? []).filter(o => o.name === 'OwnerA' && (o.attrs.Name === prefix || o.attrs.Name?.startsWith(prefix + '^')));
+  onlyAbsoluteOwnersB(owners);
+  const ownerLines = owners.map(o => {
+    const rest = o.attrs.Name!.slice(prefix.length + 1);
+    const tag = src.slice(o.start, o.innerStart === o.end ? o.end : o.innerStart);
+    return '\t\t' + tag.replace(/\sName="[^"]*"/, () => (rest ? ` Name="${escapeAttr(rest)}"` : '')) + src.slice(o.start + tag.length, o.end);
+  });
+  const tail = ownerLines.length ? ['\t<Mappings>', ...ownerLines, '\t</Mappings>'] : [];
+  const rootTag = src.slice(root.start, root.innerStart).replace(/\sSubType="[^"]*"/, '').replace(/\sClassName="[^"]*"/, ' ClassName="CNcAxisDef" SubType="1"');
+  const content = itemFile(src, root, rootTag, movedBody(src, axis, fileNameCut(name, nameNode), indentOf(src, axis)), tail, eol, bom);
+
+  // The NC file: the links leave first (they follow the axis), then the axis becomes its reference.
+  if (mappings && mappings.start < axis.start && owners.length) throw new Error(`${path.basename(ncFile)}: links before the axes are not supported.`);
+  let parent = cutLines(src, mappings && owners.length && owners.length === mappings.children.length ? [mappings] : owners);
+  parent = parent.slice(0, axis.start) + `<Axis File="${escapeAttr(fileName)}" Id="${escapeAttr(axis.attrs.Id ?? '')}"/>` + parent.slice(axis.end);
+  return { parent: bom + (prune ? pruneUnused(parent) : parent), file: path.join(path.dirname(ncFile), 'Axes', fileName), content };
+}
+
+/**
+ * The owners that move with an item get names relative to its file. An <OwnerB> relative to the old file would then
+ * be read relative to the new one and name another item, so such links keep the item where it is.
+ */
+function onlyAbsoluteOwnersB(owners: XNode[]): void {
+  for (const o of owners) for (const b of o.children) {
+    if (b.name !== 'OwnerB' || isAbsoluteOwner(b.attrs.Name ?? '')) continue;
+    const name = b.attrs.Name ?? '';
+    throw new NotMovableError(`The item links to a relative owner (${name}); moving it is not supported.`, `links to a relative owner (${name}), not supported`);
+  }
 }
 
 function itemRoot(src: string, file: string): XNode {
@@ -350,7 +446,8 @@ function itemFile(src: string, root: XNode, rootTag: string, body: string, tail:
   return bom + out.join(eol).replace(/\r?\n/g, eol) + eol;
 }
 
-const GUID_REF = /GUID="(\{[^"]+\})"/g;
+/** A reference to a data type; XML allows spaces around the '='. */
+const GUID_REF = /GUID\s*=\s*"(\{[^"]+\})"/g;
 
 function typesByGuid(root: XNode): Map<string, XNode> {
   const types = new Map<string, XNode>();
@@ -374,14 +471,14 @@ function cutLines(src: string, ranges: { start: number; end: number }[]): string
 }
 
 /**
- * Drops the data types and images of an item file that nothing outside <DataTypes> / <ImageDatas> uses any more
- * (after a box moved out), as TwinCAT does when it saves. Images keep their ids.
+ * Drops the data types and images of an item file (or .tsproj) that nothing outside <DataTypes> / <ImageDatas> uses
+ * any more (after a box moved out), as TwinCAT does when it saves. Images keep their ids.
  */
 export function pruneUnused(text: string): string {
   const bom = text.startsWith('﻿') ? '﻿' : '';
   const src = bom ? text.slice(1) : text;
   const root = parseXml(src).children.find(c => !c.name.startsWith('?'));
-  if (!root || root.name !== 'TcSmItem') return text;
+  if (!root || (root.name !== 'TcSmItem' && root.name !== 'TcSmProject')) return text;
   const typesNode = child(root, 'DataTypes'), imagesNode = child(root, 'ImageDatas');
   if (!typesNode && !imagesNode) return text;
   const outside = (n: XNode | undefined) => (n ? [n] : []);
