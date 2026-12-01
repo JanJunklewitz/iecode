@@ -551,13 +551,13 @@
       },
       {
         "command": "iecode.saveAllIndependent",
-        "title": "Save All Boxes as Independent Project Files",
+        "title": "Save All Items as Independent Project Files",
         "category": "IECode",
         "icon": "$(save-all)"
       },
       {
         "command": "iecode.saveAllIndependentEverywhere",
-        "title": "Save All Devices as Independent Project Files",
+        "title": "Save Everything as Independent Project Files",
         "category": "IECode",
         "icon": "$(save-all)"
       },

@@ -2,6 +2,12 @@
 
 All notable changes to the IECode extension. Odd minor versions (0.1.x, 0.3.x …) are pre-releases.
 
+## Unreleased
+
+### Project files
+- **Save All Items as Independent Project Files** (renamed from "Save All Boxes"; the view-title button is now "Save Everything as Independent Project Files") also moves PLC projects stored in the `.tsproj` (to `_Config/PLC/<Name>.xti`, their instance to `_Config/<Name>/`) and NC axes (to `_Config/NC/Axes/`), the way TwinCAT stores them.
+- A PLC instance now goes into the folder named after its PLC project, not after the instance file.
+
 ## 0.2.24
 
 ### Build
