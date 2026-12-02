@@ -3,7 +3,8 @@
 // - planSaveAllIndependent moves every inline EtherCAT box and OPC UA object of the IO device files, each inline
 //   PLC project of the .tsproj, each inline PLC instance and each inline NC axis into its own .xti, nested items
 //   included (a coupler's file then holds the references to its terminals' files), the way TwinCAT stores them.
-//   Unlike TwinCAT's bulk command it also moves disabled boxes.
+//   OPC UA objects get files only down to MAX_OPCUA_FILE_LEVEL; the nodes below stay inline. Unlike TwinCAT's bulk
+//   command it also moves disabled boxes.
 // - findUnreferencedFiles lists the .xti files under _Config that nothing references any more (renamed or
 //   removed items, old copies), plus the .bak copies TwinCAT leaves next to them.
 //
@@ -42,6 +43,16 @@ const key = (f: string) => path.resolve(f).toLowerCase();
  * An item with a longer path stays inline (TwinCAT refuses to save it independently too).
  */
 export const MAX_XTI_PATH = 255;
+
+/**
+ * Deepest level of an OPC UA object that still gets its own .xti, counted from its device: the server (1) and the
+ * objects right below it (2). The nodes below those stay inline in their parent's file, so no folder opens below
+ * the server's folder: build machines copy the project into deep folders, where longer paths break the tools.
+ */
+export const MAX_OPCUA_FILE_LEVEL = 2;
+
+/** Level of the item a file stores, counted from its device (0): `TIID^<device>^<server>` gives 1. */
+const levelOf = (itemPath: string) => Math.max(0, itemPath.split('^').length - 2);
 
 const tooLong = (file: string) => {
   const n = path.resolve(file).length;
@@ -97,9 +108,12 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
   };
 
   const tsprojKey = key(tsproj);
+  // Level of the item each IO file stores (see MAX_OPCUA_FILE_LEVEL); its inline items are one level deeper.
+  const levels = new Map<string, number>();
   for (const f of files) {
     if (f.category !== 'IO' || key(f.path) === tsprojKey) continue;
     texts.set(key(f.path), { file: f.path, text: (await original(f.path)) ?? f.doc.src });
+    levels.set(key(f.path), levelOf(f.itemPath ?? ''));
   }
   // Devices still inline in the .tsproj stay there: moving a device needs the .tsproj rewritten.
   const project = files.find(f => key(f.path) === tsprojKey)?.doc;
@@ -115,7 +129,11 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
     const entry = texts.get(k)!;
     const root = rootOf(entry.text);
     if (!root || root.name !== 'TcSmItem') continue;
-    const boxes = topInlineBoxes(root).sort((a, b) => b.start - a.start);
+    const level = (levels.get(k) ?? 0) + 1;
+    // OPC UA nodes below the allowed level stay inline without being listed: that is the layout, not a failure.
+    const boxes = topInlineBoxes(root)
+      .filter(b => b.name !== 'Module' || level <= MAX_OPCUA_FILE_LEVEL)
+      .sort((a, b) => b.start - a.start);
     let src = entry.text;
     for (const box of boxes) {
       const doc = { src: src.replace(/^﻿/, ''), root };
@@ -134,6 +152,7 @@ export async function planSaveAllIndependent(tsproj: string, read: FileReader): 
       const c = { file: x.file, text: x.content };
       created.push(c);
       texts.set(xk, c);
+      levels.set(xk, level);
       queue.push(xk);
       src = x.parent;
     }
