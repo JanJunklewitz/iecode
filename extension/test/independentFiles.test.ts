@@ -249,7 +249,7 @@ function opcUaProject(): string {
   return dir;
 }
 
-test('save all: OPC UA objects move into their own files, nested ones into the folder of their parent', async () => {
+test('save all: the OPC UA server and its objects move into their own files, the nodes below them stay inline', async () => {
   const dir = opcUaProject();
   try {
     const tsproj = join(dir, 'Sys.tsproj');
@@ -260,11 +260,9 @@ test('save all: OPC UA objects move into their own files, nested ones into the f
     assert.deepEqual(plan.created.map(c => c.file).filter(f => f.startsWith(io)).sort(), [
       server,
       join(sub, 'DeviceSet.Zone.xti'),
-      join(sub, 'DeviceSet.Zone', 'DeviceSet.Zone.Flow.xti'),
-      join(sub, 'DeviceSet.Zone', 'DeviceSet.Zone.Mode.xti'),
       join(sub, 'Types.DataTypes.xti'),
     ].sort());
-    assert.deepEqual(plan.skipped, []);
+    assert.deepEqual(plan.skipped, [], 'nodes kept inline by the depth limit are not listed');
     await writeSaveAllPlan(plan);
 
     const device = readFileSync(join(io, 'Device 3 (OPC UA).xti'), 'utf8');
@@ -276,10 +274,13 @@ test('save all: OPC UA objects move into their own files, nested ones into the f
     assert.match(serverXti, /\n\t<Module Id="#x01010030" KeepUnrestoredLinks="2" TcSmClass="CTComOpcUaObjDef">\n\t\t<Name>__FILENAME__<\/Name>\n\t\t<ImageId>1000<\/ImageId>\n\t\t<Module File="DeviceSet\.Zone\.xti"\/>\n\t\t<Module File="Types\.DataTypes\.xti"\/>\n\t<\/Module>/);
     assert.ok(serverXti.includes('<ImageData Id="1000">server</ImageData>') && !serverXti.includes('variable'));
 
-    const mode = readFileSync(join(sub, 'DeviceSet.Zone', 'DeviceSet.Zone.Mode.xti'), 'utf8');
-    assert.ok(mode.includes('OpcUa_ModeEnum</Name>'), 'the data type moved on with the variable');
-    assert.ok(mode.includes('\n\t\t<Comment><![CDATA[EUInformation:\n\t\tDisplayName: l/min]]></Comment>\n'), 'a multi-line text keeps its lines');
-    assert.ok(mode.includes('<ImageData Id="1000">variable</ImageData>') && mode.includes('<ImageId>1000</ImageId>'));
+    const zone = readFileSync(join(sub, 'DeviceSet.Zone.xti'), 'utf8');
+    assert.match(zone, /\n\t\t<Module Id="#x01010100" KeepUnrestoredLinks="2" TcSmClass="CTComOpcUaObjDef">\n\t\t\t<Name>DeviceSet\.Zone\.Mode<\/Name>/, 'the variable stays inline in its object');
+    assert.ok(zone.includes('<Name>DeviceSet.Zone.Flow</Name>') && !zone.includes('File="'));
+    assert.ok(zone.includes('OpcUa_ModeEnum</Name>'), 'the data type moved on with the inline variable');
+    assert.ok(zone.includes('\n\t\t\t<Comment><![CDATA[EUInformation:\n\t\tDisplayName: l/min]]></Comment>\n'), 'a multi-line text keeps its lines');
+    assert.ok(zone.includes('>object</ImageData>') && zone.includes('>variable</ImageData>'), 'the images of the inline variables moved too');
+    assert.ok(!existsSync(join(sub, 'DeviceSet.Zone')), 'no folder below the folder of the server');
 
     const again = await planSaveAllIndependent(tsproj, read);
     assert.equal(again.created.length + again.changed.length, 0);
@@ -293,14 +294,37 @@ test('save all: an object whose file path would be too long for TwinCAT stays in
   try {
     const tsproj = join(dir, 'Sys.tsproj');
     const io = join(dir, '_Config', 'IO');
-    const long = 'DeviceSet.Zone.' + 'L'.repeat(200);
-    writeFileSync(join(io, 'Device 3 (OPC UA).xti'), OPCUA_DEVICE.replace('<Name>DeviceSet.Zone.Flow</Name>', `<Name>${long}</Name>`));
+    const long = 'Types.' + 'L'.repeat(220);
+    writeFileSync(join(io, 'Device 3 (OPC UA).xti'), OPCUA_DEVICE.replace('<Name>Types.DataTypes</Name>', `<Name>${long}</Name>`));
     const plan = await planSaveAllIndependent(tsproj, read);
     assert.ok(!plan.created.some(c => c.file.includes(long)));
     assert.equal(plan.skipped.length, 1);
-    assert.match(plan.skipped[0], new RegExp(`^${long} in .*DeviceSet\\.Zone\\.xti: its file path would have \\d+ characters, TwinCAT handles at most ${MAX_XTI_PATH}`));
-    const zone = plan.created.find(c => c.file.endsWith(join('Server@Host', 'DeviceSet.Zone.xti')))!;
-    assert.ok(zone.text.includes(`<Name>${long}</Name>`), 'the object stays inline in its parent');
+    assert.match(plan.skipped[0], new RegExp(`^${long} in .*Server@Host\\.xti: its file path would have \\d+ characters, TwinCAT handles at most ${MAX_XTI_PATH}`));
+    const server = plan.created.find(c => c.file.endsWith(join('Device 3 (OPC UA)', 'Server@Host.xti')))!;
+    assert.ok(server.text.includes(`<Name>${long}</Name>`), 'the object stays inline in its parent');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('save all: variables directly below the OPC UA server move into its folder', async () => {
+  const dir = opcUaProject();
+  try {
+    const tsproj = join(dir, 'Sys.tsproj');
+    const io = join(dir, '_Config', 'IO');
+    // A server whose variables hang right below it, without object nodes in between.
+    const flat = OPCUA_DEVICE
+      .replace(/\t\t\t<Module Id="#x01010040"[\s\S]*?\t\t\t\t<Module Id="#x01010100"/, '\t\t\t\t<Module Id="#x01010100"')
+      .replace(/(\t\t\t\t\t<ImageId>1002<\/ImageId>\n\t\t\t\t<\/Module>\n)\t\t\t<\/Module>\n/, '$1');
+    assert.ok(!flat.includes('<Name>DeviceSet.Zone</Name>'), 'fixture: the object node is gone');
+    writeFileSync(join(io, 'Device 3 (OPC UA).xti'), flat);
+    const plan = await planSaveAllIndependent(tsproj, read);
+    const sub = join(io, 'Device 3 (OPC UA)', 'Server@Host');
+    assert.deepEqual(plan.created.map(c => c.file).filter(f => dirname(f) === sub).sort(), [
+      join(sub, 'DeviceSet.Zone.Flow.xti'),
+      join(sub, 'DeviceSet.Zone.Mode.xti'),
+      join(sub, 'Types.DataTypes.xti'),
+    ].sort());
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

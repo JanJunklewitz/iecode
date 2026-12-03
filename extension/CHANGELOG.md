@@ -2,6 +2,11 @@
 
 All notable changes to the IECode extension. Odd minor versions (0.1.x, 0.3.x …) are pre-releases.
 
+## Unreleased
+
+### Project files
+- **Save Everything as Independent Project Files** gives OPC UA devices own files only for the server and the objects right below it (all in the server's folder); the variables and nodes below those stay in their object's file. No folder opens below the server's folder, so the paths stay short enough for build machines that copy the project into a deep folder.
+
 ## 0.2.25
 
 ### Project files
