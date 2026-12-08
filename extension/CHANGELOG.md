@@ -2,6 +2,12 @@
 
 All notable changes to the IECode extension. Odd minor versions (0.1.x, 0.3.x …) are pre-releases.
 
+## 0.2.27
+
+### CLI
+- **`iecode io links` splits each link** in the CSV and the `--json` result: `Project` (path relative to the given folder, so a real and a simulation project with the same file name stay apart), `Device`, `BoxPath`, `Box`, `BoxType`, `Channel`, `Entry`, `EntryIndex` and `DataType` (from the PDO entry; stable when TwinCAT renames the entry), `Direction` (PLC view), `PlcProject`, `PlcTask`, `PlcSymbol`, `Size`, `OffsVariable`, `OffsIo`. The first four CSV columns stay `Variable;IO;Attributes;File`; the CSV is sorted by project first.
+- **`--csv` of `io links` and `io diff`** refuses a value that starts with `-` or is empty (exit 2), so `--csv --full` no longer writes a file named `--full`. `--csv -` writes only the CSV to stdout (without BOM); it cannot be combined with `--json` or `--yaml`.
+
 ## 0.2.26
 
 ### Project files
