@@ -8,8 +8,21 @@ namespace IECode.Core.Projects;
 public sealed record HwLink(string Left, string Right, string? Size, string? OffsLeft, string? OffsRight,
     IReadOnlyDictionary<string, string> Attributes, string File);
 
-/// <summary>All links of a system project and the boxes of its IO tree (the nesting levels of the YAML tree).</summary>
-public sealed record IoSnapshot(IReadOnlyList<HwLink> Links, IReadOnlyList<string> Boxes, IReadOnlyList<string> Warnings);
+/// <summary>
+/// One PDO entry of a box: <see cref="Index"/> as <c>0x7000:01</c> (empty for padding entries), the data type and
+/// whether the PDO is an output (<c>InOut="1"</c>). Index and type do not change when TwinCAT renames the entry.
+/// </summary>
+public sealed record IoEntry(string Index, string DataType, bool Output);
+
+/// <summary>
+/// All links of a system project, the boxes of its IO tree (the nesting levels of the YAML tree) and the PDO entries
+/// of those boxes, keyed by their full path (TIID^device^box^…^pdo^entry).
+/// </summary>
+public sealed record IoSnapshot(IReadOnlyList<HwLink> Links, IReadOnlyList<string> Boxes, IReadOnlyList<string> Warnings,
+    IReadOnlyDictionary<string, IoEntry>? Entries = null)
+{
+    public IReadOnlyDictionary<string, IoEntry> Entries { get; init; } = Entries ?? new Dictionary<string, IoEntry>();
+}
 
 /// <summary>
 /// IO links of a TwinCAT system project as a hardware tree (device > box > terminal > channel), written as
@@ -55,7 +68,8 @@ public static partial class IoTree
             var rel = Path.GetRelativePath(dir, f.Path).Replace('\\', '/');
             foreach (var l in LinksOf(f.Doc, rel, f.ItemPath)) unique.TryAdd(LinkLine(l), l);
         }
-        return new IoSnapshot(unique.Values.ToList(), BoxCatalog(files), warnings);
+        var boxes = BoxElements(files).ToList();
+        return new IoSnapshot(unique.Values.ToList(), boxes.Select(b => b.Path).Distinct().Order(StringComparer.Ordinal).ToList(), warnings, EntryCatalog(boxes));
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -212,13 +226,15 @@ public static partial class IoTree
         return $"{l.Left} <-> {l.Right}" + (bits.Count > 0 ? $" [{string.Join(' ', bits)}]" : "");
     }
 
-    /// <summary>Every box of the IO files as a full path (TIID^device^box^…).</summary>
-    private static List<string> BoxCatalog(List<LinkFile> files)
+    /// <summary>
+    /// Every device and box of the IO files as a full path (TIID^device^box^…) with its element; the item a file holds
+    /// is its root element (null when the file has none).
+    /// </summary>
+    private static IEnumerable<(string Path, XElement? Element)> BoxElements(List<LinkFile> files)
     {
-        var paths = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var f in files.Where(f => f.Category == "IO" && f.Doc.Root is not null))
         {
-            paths.Add(f.ItemPath!);
+            yield return (f.ItemPath!, f.Doc.Root!.Elements().FirstOrDefault(e => e.Name.LocalName is "Box" or "Device"));
             foreach (var box in f.Doc.Root!.Elements().SelectMany(e => e.Descendants("Box")))
             {
                 if (box.Attribute("File") is not null || box.Ancestors("Mappings").Any() || box.Element("Name") is not { } nameNode) continue;
@@ -231,10 +247,44 @@ public static partial class IoTree
                     if (a.Name.LocalName != "Box") continue;
                     if (NameOf(a) is { Length: > 0 } n) names.Insert(0, n); else complete = false;
                 }
-                if (complete) paths.Add($"{f.ItemPath}^{string.Join('^', names)}");
+                if (complete) yield return ($"{f.ItemPath}^{string.Join('^', names)}", box);
             }
         }
-        return paths.ToList();
+    }
+
+    /// <summary>The PDO entries of every box (the PDOs whose nearest box or device is that box), keyed by box^pdo^entry.</summary>
+    private static Dictionary<string, IoEntry> EntryCatalog(IEnumerable<(string Path, XElement? Element)> boxes)
+    {
+        var entries = new Dictionary<string, IoEntry>(StringComparer.Ordinal);
+        // a slotted box (one module per axis) repeats its PDO names; such a key has no single answer and is dropped
+        var ambiguous = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (path, box) in boxes)
+        {
+            if (box is null) continue;
+            foreach (var pdo in box.Descendants("Pdo"))
+            {
+                if (pdo.Ancestors().FirstOrDefault(a => a.Name.LocalName is "Box" or "Device") != box || pdo.Attribute("Name")?.Value is not { Length: > 0 } pdoName) continue;
+                var output = pdo.Attribute("InOut")?.Value == "1";
+                foreach (var entry in pdo.Elements("Entry"))
+                {
+                    if (entry.Attribute("Name")?.Value is not { Length: > 0 } entryName) continue;
+                    var key = $"{path}^{pdoName}^{entryName}";
+                    if (!entries.TryAdd(key, new IoEntry(EntryIndex(entry.Attribute("Index")?.Value, entry.Attribute("Sub")?.Value), entry.Element("Type")?.Value.Trim() ?? "", output)))
+                        ambiguous.Add(key);
+                }
+            }
+        }
+        foreach (var key in ambiguous) entries.Remove(key);
+        return entries;
+    }
+
+    /// <summary>"#x7000" and "#x01" as "0x7000:01"; empty for a padding entry (index 0) or an unreadable index.</summary>
+    private static string EntryIndex(string? index, string? sub)
+    {
+        static int? Hex(string? s) => s is not null && s.StartsWith("#x", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(s[2..], System.Globalization.NumberStyles.HexNumber, null, out var v) ? v
+            : int.TryParse(s, out var d) ? d : null;
+        return Hex(index) is { } i and > 0 ? $"0x{i:X4}:{Hex(sub) ?? 0:X2}" : "";
     }
 
     // ---------------------------------------------------------------------------------------------
