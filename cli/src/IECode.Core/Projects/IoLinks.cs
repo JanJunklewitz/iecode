@@ -78,7 +78,7 @@ public static partial class IoLinks
     /// </summary>
     public static IoLink Split(IoLink link, IoSnapshot snapshot, string project, HashSet<string>? boxes = null)
     {
-        boxes ??= snapshot.Boxes.ToHashSet(StringComparer.Ordinal);
+        boxes ??= BoxSet(snapshot);
         string device = "", boxPath = "", box = "", channel = "", entry = "", direction = "";
         IoEntry? info = null;
         if (IsIo(link.Io))
@@ -100,9 +100,10 @@ public static partial class IoLinks
             // the whole entry path: a sub-entry (Status^Underrange) is stored flat and keyed that way by the catalogue
             if (rest.Length > 1)
                 snapshot.Entries.TryGetValue($"{string.Join('^', parts[..end])}^{channel}^{entry}", out info);
+            // the PDO's InOut, else an Inputs / Outputs group above the leaf (the leaf is an entry name, which may be anything)
             if (info is not null) direction = info.Output ? "output" : "input";
-            else if (rest.Contains("Inputs")) direction = "input";
-            else if (rest.Contains("Outputs")) direction = "output";
+            else if (rest.Length > 1 && rest[..^1].Contains("Inputs")) direction = "input";
+            else if (rest.Length > 1 && rest[..^1].Contains("Outputs")) direction = "output";
             // IO to IO (e.g. a safety logic terminal): no PLC whose point of view the direction could describe
             if (IsIo(link.Variable)) direction = "";
         }
@@ -110,8 +111,9 @@ public static partial class IoLinks
         string plcProject = "", plcTask = "", plcSymbol = "";
         if (PlcVariable().Match(link.Variable) is { Success: true } m)
         {
+            // the PLC task's Inputs / Outputs is TwinCAT's own statement, so it wins over the IO side
             (plcProject, plcTask, plcSymbol) = (m.Groups[1].Value, m.Groups[2].Value, m.Groups[4].Value);
-            if (direction == "") direction = m.Groups[3].Value == "Inputs" ? "input" : "output";
+            direction = m.Groups[3].Value == "Inputs" ? "input" : "output";
         }
         else if (link.Variable.StartsWith("TINC^", StringComparison.Ordinal) && link.Variable.Split('^', 3) is { Length: 3 } nc)
         {
@@ -134,6 +136,8 @@ public static partial class IoLinks
             PlcProject = plcProject, PlcTask = plcTask, PlcSymbol = plcSymbol,
         };
     }
+
+    private static HashSet<string> BoxSet(IoSnapshot snapshot) => snapshot.Boxes.Concat(snapshot.InlineBoxes).ToHashSet(StringComparer.Ordinal);
 
     private static string BoxTypeOf(string box)
     {
@@ -186,7 +190,7 @@ public static partial class IoLinks
         return parts.Length <= segments ? path : "…^" + string.Join('^', parts[^segments..]);
     }
 
-    private static string Csv(string? s) => s is null ? "" : s.IndexOfAny([';', '"', '\n']) >= 0 ? $"\"{s.Replace("\"", "\"\"")}\"" : s;
+    private static string Csv(string? s) => s is null ? "" : s.IndexOfAny([';', '"', '\n', '\r']) >= 0 ? $"\"{s.Replace("\"", "\"\"")}\"" : s;
 
     public static string ToCsv(IEnumerable<IoLink> links)
     {
@@ -214,7 +218,7 @@ public static partial class IoLinks
     /// <summary>The links of a snapshot with their split fields (<see cref="Split"/>), sorted; <paramref name="project"/> names the project in <see cref="IoLink.Project"/>.</summary>
     public static IReadOnlyList<IoLink> Of(IoSnapshot snapshot, string project)
     {
-        var boxes = snapshot.Boxes.ToHashSet(StringComparer.Ordinal);
+        var boxes = BoxSet(snapshot);
         return Sort(snapshot.Links.Select(l => Split(ToIoLink(l), snapshot, project, boxes)));
     }
 

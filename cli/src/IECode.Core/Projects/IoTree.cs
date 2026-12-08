@@ -22,6 +22,9 @@ public sealed record IoSnapshot(IReadOnlyList<HwLink> Links, IReadOnlyList<strin
     IReadOnlyDictionary<string, IoEntry>? Entries = null)
 {
     public IReadOnlyDictionary<string, IoEntry> Entries { get; init; } = Entries ?? new Dictionary<string, IoEntry>();
+
+    /// <summary>Devices and boxes written into the .tsproj itself; not tree levels (like the extension), but used to split links.</summary>
+    public IReadOnlyList<string> InlineBoxes { get; init; } = [];
 }
 
 /// <summary>
@@ -69,7 +72,8 @@ public static partial class IoTree
             foreach (var l in LinksOf(f.Doc, rel, f.ItemPath)) unique.TryAdd(LinkLine(l), l);
         }
         var boxes = BoxElements(files).ToList();
-        return new IoSnapshot(unique.Values.ToList(), boxes.Select(b => b.Path).Distinct().Order(StringComparer.Ordinal).ToList(), warnings, EntryCatalog(boxes));
+        List<string> Paths(bool inline) => boxes.Where(b => b.Inline == inline).Select(b => b.Path).Distinct().Order(StringComparer.Ordinal).ToList();
+        return new IoSnapshot(unique.Values.ToList(), Paths(false), warnings, EntryCatalog(boxes)) { InlineBoxes = Paths(true) };
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -227,43 +231,84 @@ public static partial class IoTree
     }
 
     /// <summary>
-    /// Every device and box of the IO files as a full path (TIID^device^box^…) with its element; the item a file holds
-    /// is its root element (null when the file has none).
+    /// Every device and box as a full path (TIID^device^box^…) with its element. <c>Inline</c> marks the devices written
+    /// into the .tsproj itself (no independent files); they are not in <see cref="IoSnapshot.Boxes"/>, which keeps the
+    /// YAML tree the same as the extension's, but they help to split links.
     /// </summary>
-    private static IEnumerable<(string Path, XElement? Element)> BoxElements(List<LinkFile> files)
+    private static IEnumerable<(string Path, XElement? Element, bool Inline)> BoxElements(List<LinkFile> files)
     {
-        foreach (var f in files.Where(f => f.Category == "IO" && f.Doc.Root is not null))
+        foreach (var f in files.Where(f => f.Doc.Root is not null))
         {
-            yield return (f.ItemPath!, f.Doc.Root!.Elements().FirstOrDefault(e => e.Name.LocalName is "Box" or "Device"));
-            foreach (var box in f.Doc.Root!.Elements().SelectMany(e => e.Descendants("Box")))
+            if (f.Category == "IO")
             {
-                if (box.Attribute("File") is not null || box.Ancestors("Mappings").Any() || box.Element("Name") is not { } nameNode) continue;
-                var own = nameNode.Value;
-                if (string.IsNullOrEmpty(own) || own == "__FILENAME__") continue;
-                var names = new List<string> { own };
-                var complete = true;
-                for (var a = box.Parent; a?.Parent is not null && a.Parent.Name.LocalName != "TcSmItem"; a = a.Parent)
+                yield return (f.ItemPath!, f.Doc.Root!.Elements().FirstOrDefault(e => e.Name.LocalName is "Box" or "Device"), false);
+                foreach (var top in f.Doc.Root!.Elements())
+                    foreach (var box in NestedBoxes(top, f.ItemPath!)) yield return (box.Path, box.Element, false);
+            }
+            else if (f.Category is null)
+            {
+                foreach (var device in f.Doc.Root!.Element("Project")?.Element("Io")?.Elements("Device") ?? [])
                 {
-                    if (a.Name.LocalName != "Box") continue;
-                    if (NameOf(a) is { Length: > 0 } n) names.Insert(0, n); else complete = false;
+                    if (device.Attribute("File") is not null || NameOf(device) is not { Length: > 0 } name) continue;
+                    yield return ($"TIID^{name}", device, true);
+                    foreach (var box in NestedBoxes(device, $"TIID^{name}")) yield return (box.Path, box.Element, true);
                 }
-                if (complete) yield return ($"{f.ItemPath}^{string.Join('^', names)}", box);
             }
         }
     }
 
-    /// <summary>The PDO entries of every box (the PDOs whose nearest box or device is that box), keyed by box^pdo^entry.</summary>
-    private static Dictionary<string, IoEntry> EntryCatalog(IEnumerable<(string Path, XElement? Element)> boxes)
+    /// <summary>The boxes written inside <paramref name="item"/> (not in files of their own), with their full paths.</summary>
+    private static IEnumerable<(string Path, XElement Element)> NestedBoxes(XElement item, string itemPath)
+    {
+        foreach (var box in item.Descendants("Box"))
+        {
+            if (box.Attribute("File") is not null || box.Ancestors("Mappings").Any() || box.Element("Name") is not { } nameNode) continue;
+            var own = nameNode.Value;
+            if (string.IsNullOrEmpty(own) || own == "__FILENAME__") continue;
+            var names = new List<string> { own };
+            var complete = true;
+            for (var a = box.Parent; a is not null && a != item; a = a.Parent)
+            {
+                if (a.Name.LocalName != "Box") continue;
+                if (NameOf(a) is { Length: > 0 } n) names.Insert(0, n); else complete = false;
+            }
+            if (complete) yield return ($"{itemPath}^{string.Join('^', names)}", box);
+        }
+    }
+
+    /// <summary>
+    /// The PDO entries of every box (the PDOs whose nearest box or device is that box), keyed by box^pdo^entry and,
+    /// for a PDO a slot module points to (PdoIndex), also by box^module^pdo^entry, the path TwinCAT links for
+    /// modules (IO-Link ports, drive axes).
+    /// </summary>
+    private static Dictionary<string, IoEntry> EntryCatalog(IEnumerable<(string Path, XElement? Element, bool Inline)> boxes)
     {
         var entries = new Dictionary<string, IoEntry>(StringComparer.Ordinal);
-        // a slotted box (one module per axis) repeats its PDO names; such a key has no single answer and is dropped
-        var ambiguous = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (path, box) in boxes)
+        var dropped = new HashSet<string>(StringComparer.Ordinal);
+        void Add(string key, IoEntry info)
+        {
+            if (dropped.Contains(key)) return;
+            if (!entries.TryGetValue(key, out var was)) { entries[key] = info; return; }
+            // the same key twice (e.g. one PDO name per axis): keep what both agree on, drop it when the direction differs
+            if (was.Output != info.Output) { entries.Remove(key); dropped.Add(key); return; }
+            entries[key] = new IoEntry(was.Index == info.Index ? was.Index : "", was.DataType == info.DataType ? was.DataType : "", was.Output);
+        }
+        static XElement? Owner(XElement e) => e.Ancestors().FirstOrDefault(a => a.Name.LocalName is "Box" or "Device");
+
+        foreach (var (path, box, _) in boxes)
         {
             if (box is null) continue;
-            foreach (var pdo in box.Descendants("Pdo"))
+            var pdos = box.Descendants("Pdo").Where(p => Owner(p) == box && p.Attribute("Name")?.Value is { Length: > 0 }).ToList();
+            var prefixes = pdos.ToDictionary(p => p, p => new List<string> { p.Attribute("Name")!.Value });
+            foreach (var module in box.Descendants("Module").Where(m => Owner(m) == box))
             {
-                if (pdo.Ancestors().FirstOrDefault(a => a.Name.LocalName is "Box" or "Device") != box || pdo.Attribute("Name")?.Value is not { Length: > 0 } pdoName) continue;
+                if (NameOf(module) is not { Length: > 0 } moduleName) continue;
+                foreach (var pdoIndex in module.Elements("PdoIndex").Select(i => Number(i.Value)))
+                    foreach (var pdo in pdos.Where(p => pdoIndex is not null && Number(p.Attribute("Index")?.Value) == pdoIndex))
+                        prefixes[pdo].Add($"{moduleName}^{pdo.Attribute("Name")!.Value}");
+            }
+            foreach (var pdo in pdos)
+            {
                 var output = pdo.Attribute("InOut")?.Value == "1";
                 foreach (var entry in pdo.Elements("Entry"))
                 {
@@ -271,22 +316,27 @@ public static partial class IoTree
                     var info = new IoEntry(EntryIndex(entry.Attribute("Index")?.Value, entry.Attribute("Sub")?.Value), entry.Element("Type")?.Value.Trim() ?? "", output);
                     // TwinCAT stores a sub-entry flat ("Status__Underrange") and the tree path nests it (Status^Underrange);
                     // the stored name stays a key too, since a renamed entry may carry a variable name with "__"
-                    foreach (var name in new[] { entryName, entryName.Replace("__", "^") }.Distinct())
-                        if (!entries.TryAdd($"{path}^{pdoName}^{name}", info)) ambiguous.Add($"{path}^{pdoName}^{name}");
+                    foreach (var prefix in prefixes[pdo])
+                        foreach (var name in new[] { entryName, entryName.Replace("__", "^") }.Distinct())
+                            Add($"{path}^{prefix}^{name}", info);
                 }
             }
         }
-        foreach (var key in ambiguous) entries.Remove(key);
         return entries;
     }
 
-    /// <summary>"#x7000" and "#x01" as "0x7000:01"; empty for a padding entry (index 0) or an unreadable index.</summary>
+    /// <summary>TwinCAT numbers: "#x1a00" (hex) or "6656" (decimal); null when unreadable.</summary>
+    private static int? Number(string? s) =>
+        s is null ? null
+        : s.StartsWith("#x", StringComparison.OrdinalIgnoreCase) ? int.TryParse(s[2..], System.Globalization.NumberStyles.HexNumber, null, out var v) ? v : null
+        : int.TryParse(s, out var d) ? d : null;
+
+    /// <summary>"#x7000" and "#x01" as "0x7000:01" (no Sub = 0); empty for a padding entry (index 0) or an unreadable or out-of-range number.</summary>
     private static string EntryIndex(string? index, string? sub)
     {
-        static int? Hex(string? s) => s is not null && s.StartsWith("#x", StringComparison.OrdinalIgnoreCase)
-            && int.TryParse(s[2..], System.Globalization.NumberStyles.HexNumber, null, out var v) ? v
-            : int.TryParse(s, out var d) ? d : null;
-        return Hex(index) is { } i and > 0 ? $"0x{i:X4}:{Hex(sub) ?? 0:X2}" : "";
+        if (Number(index) is not ({ } i and > 0 and <= 0xFFFF)) return "";
+        var s = sub is null ? 0 : Number(sub);
+        return s is >= 0 and <= 0xFF ? $"0x{i:X4}:{s:X2}" : "";
     }
 
     // ---------------------------------------------------------------------------------------------
