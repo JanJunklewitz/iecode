@@ -35,7 +35,7 @@ internal static class IoCommands
             if (value is "-" && ctx.Log.Json) throw new IECodeException(ExitCodes.Usage, "--csv - and --json both write to stdout; give --csv a file name.");
             return value;
         }
-        if (value.StartsWith('-')) throw new IECodeException(ExitCodes.Usage, $"--csv needs a file name, got '{value}'.", "Use --csv <file>, or --csv - for stdout.");
+        if (string.IsNullOrWhiteSpace(value) || value.StartsWith('-')) throw new IECodeException(ExitCodes.Usage, $"--csv needs a file name, got '{value}'.", "Use --csv <file>, or --csv - for stdout.");
         return value;
     }
 

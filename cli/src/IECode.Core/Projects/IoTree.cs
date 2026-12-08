@@ -268,9 +268,11 @@ public static partial class IoTree
                 foreach (var entry in pdo.Elements("Entry"))
                 {
                     if (entry.Attribute("Name")?.Value is not { Length: > 0 } entryName) continue;
-                    var key = $"{path}^{pdoName}^{entryName}";
-                    if (!entries.TryAdd(key, new IoEntry(EntryIndex(entry.Attribute("Index")?.Value, entry.Attribute("Sub")?.Value), entry.Element("Type")?.Value.Trim() ?? "", output)))
-                        ambiguous.Add(key);
+                    var info = new IoEntry(EntryIndex(entry.Attribute("Index")?.Value, entry.Attribute("Sub")?.Value), entry.Element("Type")?.Value.Trim() ?? "", output);
+                    // TwinCAT stores a sub-entry flat ("Status__Underrange") and the tree path nests it (Status^Underrange);
+                    // the stored name stays a key too, since a renamed entry may carry a variable name with "__"
+                    foreach (var name in new[] { entryName, entryName.Replace("__", "^") }.Distinct())
+                        if (!entries.TryAdd($"{path}^{pdoName}^{name}", info)) ambiguous.Add($"{path}^{pdoName}^{name}");
                 }
             }
         }

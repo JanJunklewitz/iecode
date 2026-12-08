@@ -12,7 +12,10 @@ public sealed record IoLink(string Variable, string Io, IReadOnlyDictionary<stri
 {
     public string AttributeText => string.Join(' ', Attributes.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => $"{a.Key}={a.Value}"));
 
-    /// <summary>File name of the system project (.tsproj) the link belongs to.</summary>
+    /// <summary>
+    /// The system project the link belongs to, as the caller names it: <c>io links</c> uses the path relative to the
+    /// given folder (<see cref="IoLinks.ProjectLabel"/>), <see cref="IoLinks.Load"/> the file name.
+    /// </summary>
     public string Project { get; init; } = "";
     /// <summary>IO device, e.g. "Device 1 (EtherCAT)".</summary>
     public string Device { get; init; } = "";
@@ -28,7 +31,7 @@ public sealed record IoLink(string Variable, string Io, IReadOnlyDictionary<stri
     /// <summary>PDO entry index "0x7000:01": stable when the entry is renamed.</summary>
     public string EntryIndex { get; init; } = "";
     public string DataType { get; init; } = "";
-    /// <summary>"input" or "output" from the PLC's point of view, empty when unknown.</summary>
+    /// <summary>"input" or "output" from the PLC's point of view; empty when unknown and for IO-to-IO links.</summary>
     public string Direction { get; init; } = "";
     /// <summary>PLC project name, or "NC" for an NC link.</summary>
     public string PlcProject { get; init; } = "";
@@ -94,11 +97,14 @@ public static partial class IoLinks
             var rest = parts[Math.Min(end, parts.Length)..];
             if (rest.Length == 1) entry = rest[0];
             else if (rest.Length > 1) { channel = rest[0]; entry = string.Join('^', rest[1..]); }
+            // the whole entry path: a sub-entry (Status^Underrange) is stored flat and keyed that way by the catalogue
             if (rest.Length > 1)
-                snapshot.Entries.TryGetValue($"{string.Join('^', parts[..end])}^{channel}^{rest[1]}", out info);
+                snapshot.Entries.TryGetValue($"{string.Join('^', parts[..end])}^{channel}^{entry}", out info);
             if (info is not null) direction = info.Output ? "output" : "input";
             else if (rest.Contains("Inputs")) direction = "input";
             else if (rest.Contains("Outputs")) direction = "output";
+            // IO to IO (e.g. a safety logic terminal): no PLC whose point of view the direction could describe
+            if (IsIo(link.Variable)) direction = "";
         }
 
         string plcProject = "", plcTask = "", plcSymbol = "";
@@ -109,9 +115,14 @@ public static partial class IoLinks
         }
         else if (link.Variable.StartsWith("TINC^", StringComparison.Ordinal) && link.Variable.Split('^', 3) is { Length: 3 } nc)
         {
-            // an NC.xti without a task name in the tree path shows its placeholder
-            (plcProject, plcTask, plcSymbol) = ("NC", nc[1] == "__FILENAME__" ? "" : nc[1], nc[2]);
-            var segments = nc[2].Split('^');
+            // an NC.xti without a task name leaves its placeholder or no task segment at all (TINC^Axes^…)
+            (plcProject, plcTask, plcSymbol) = nc[1] switch
+            {
+                "__FILENAME__" => ("NC", "", nc[2]),
+                "Axes" => ("NC", "", $"{nc[1]}^{nc[2]}"),
+                _ => ("NC", nc[1], nc[2]),
+            };
+            var segments = plcSymbol.Split('^');
             if (direction == "" && segments.Contains("Inputs")) direction = "input";
             else if (direction == "" && segments.Contains("Outputs")) direction = "output";
         }
@@ -131,7 +142,8 @@ public static partial class IoLinks
         return open >= 0 ? box[(open + 1)..close].Trim() : "";
     }
 
-    [GeneratedRegex(@"^TIPC\^([^^]+)\^\1 Instance\^([^^]+) (Inputs|Outputs)\^(.+)$")]
+    // any instance name: a PLC project renamed after its instance was created keeps the old instance name
+    [GeneratedRegex(@"^TIPC\^([^^]+)\^[^^]+\^([^^]+) (Inputs|Outputs)\^(.+)$")]
     private static partial Regex PlcVariable();
 
     private static List<IoLink> Sort(IEnumerable<IoLink> links) =>

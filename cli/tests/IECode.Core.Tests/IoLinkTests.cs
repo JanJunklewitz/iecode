@@ -63,6 +63,12 @@ public sealed class IoLinkTests : IDisposable
               <OwnerA Name="TIPC^PLC1^PLC1 Instance"><OwnerB Name="TIID^Device 1 (EtherCAT)^Term 1 (EK1100)^Term 3 (EL2008)">
                 <Link VarA="PlcTask Outputs^MAIN.bLamp" VarB="Channel 1^MAIN.bOldName"/>
               </OwnerB></OwnerA>
+              <OwnerA Name="TIPC^Machine^PLC1 Instance"><OwnerB Name="TIID^Device 1 (EtherCAT)^Term 1 (EK1100)^Term 4 (EL3102)">
+                <Link VarA="PlcTask Inputs^MAIN.bUnder" VarB="AI Standard Channel 1^Status^Underrange"/>
+              </OwnerB></OwnerA>
+              <OwnerA Name="TIID^Device 1 (EtherCAT)^Term 1 (EK1100)^Term 3 (EL2008)"><OwnerB Name="TIID^Device 1 (EtherCAT)^Term 1 (EK1100)^Term 4 (EL3102)">
+                <Link VarA="Channel 1^MAIN.bOldName" VarB="AI Standard Channel 1^Status^Underrange"/>
+              </OwnerB></OwnerA>
               <OwnerA Name="TIID^Device 2"><OwnerB Name="TIPC^PLC1^PLC1 Instance">
                 <Link VarA="Inputs^Value" VarB="Fast Task Inputs^GVL.nValue" Size="16" OffsA="32" OffsB="8"/>
               </OwnerB></OwnerA>
@@ -80,6 +86,9 @@ public sealed class IoLinkTests : IDisposable
                 </EtherCAT></Box>
                 <Box><Name>Drive 4 (AX5101)</Name><EtherCAT>
                   <Pdo Name="AT" Index="#x1a00"><Entry Name="Status word" Index="#x6041" Sub="0"><Type>UINT</Type></Entry></Pdo>
+                </EtherCAT></Box>
+                <Box><Name>Term 4 (EL3102)</Name><EtherCAT>
+                  <Pdo Name="AI Standard Channel 1" Index="#x1a00"><Entry Name="Status__Underrange" Index="#x6000" Sub="#x01"><Type>BIT</Type></Entry></Pdo>
                 </EtherCAT></Box>
                 <Box><Name>Drive 5</Name><EtherCAT>
                   <Pdo Name="TxPdo"><Entry Name="Status word" Index="#x6041"><Type>UINT</Type></Entry></Pdo>
@@ -108,6 +117,16 @@ public sealed class IoLinkTests : IDisposable
 
         var nc = links.Single(l => l.Variable.StartsWith("TINC^"));
         Assert.Equal(("NC", "NC-Task 1 SAF", "Axes^Axis 1^Drive^Inputs^In^nState1"), (nc.PlcProject, nc.PlcTask, nc.PlcSymbol));
+        // a sub-entry stored flat (Status__Underrange); a PLC project renamed after its instance was created
+        var under = links.Single(l => l.PlcSymbol == "MAIN.bUnder");
+        Assert.Equal(("AI Standard Channel 1", "Status^Underrange", "0x6000:01", "BIT", "input"), (under.Channel, under.Entry, under.EntryIndex, under.DataType, under.Direction));
+        Assert.Equal(("Machine", "PlcTask"), (under.PlcProject, under.PlcTask));
+        // IO to IO: no PLC point of view
+        var safety = links.Single(l => l.Variable.StartsWith("TIID^") && l.Io.StartsWith("TIID^"));
+        Assert.Equal(("", "0x6000:01"), (safety.Direction, safety.EntryIndex));
+        // an NC.xti without a task name has no task segment
+        var noTask = IoLinks.Split(new IoLink("TINC^Axes^Axis 1^Drive^Outputs^Out^nCtrl1", "TIID^Device 1 (EtherCAT)^X", new Dictionary<string, string>(), "f"), snapshot, "p");
+        Assert.Equal(("NC", "", "Axes^Axis 1^Drive^Outputs^Out^nCtrl1", "output"), (noTask.PlcProject, noTask.PlcTask, noTask.PlcSymbol, noTask.Direction));
         Assert.Equal(("Term 1 (EK1100)", "Drive 4 (AX5101)", "AX5101", "AT", "Status word", "0x6041:00", "input"), (nc.BoxPath, nc.Box, nc.BoxType, nc.Channel, nc.Entry, nc.EntryIndex, nc.Direction));
     }
 
