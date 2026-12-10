@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { promises as fs } from 'fs';
-import { decode, encode, hasXmlConflict, outline, HEADER_RE, IMPL_RE, ViewError, ConflictError } from './model';
+import { decode, encode, hasXmlConflict, outline, viewOffset, HEADER_RE, IMPL_RE, ViewError, ConflictError } from './model';
 import { WorkspaceState } from './state';
 import { ProjectTree, registerAutoReveal } from './views/tree';
 import { FilterTyping, filterMessage, sameFilter } from './core/treeFilter';
@@ -58,6 +58,30 @@ const EXT_RE = /\.(TcPOU|TcDUT|TcGVL|TcIO)$/i;
 
 const toView = (file: vscode.Uri) => file.with({ scheme: SCHEME });
 const toFile = (view: vscode.Uri) => view.with({ scheme: 'file' });
+
+/**
+ * Selection (as offsets) and text of the editor that opened `uri`, e.g. a search hit. The tab opens before its editor
+ * exists and the editor gets its selection after that, so wait briefly for both. undefined: no selection (opened at the top).
+ */
+function openedSelection(uri: vscode.Uri, ms = 150): Promise<{ text: string; from: number; to: number } | undefined> {
+  const mine = (e: vscode.TextEditor) => e.document.uri.toString() === uri.toString();
+  const result = (e?: vscode.TextEditor) => {
+    const { start, end } = e?.selection ?? new vscode.Range(0, 0, 0, 0);
+    if (!e || (start.line === 0 && start.character === 0 && end.isEqual(start))) return undefined;
+    return { text: e.document.getText(), from: e.document.offsetAt(start), to: e.document.offsetAt(end) };
+  };
+  const now = result(vscode.window.visibleTextEditors.find(mine));
+  if (now) return Promise.resolve(now);
+  return new Promise(resolve => {
+    const done = (r?: { text: string; from: number; to: number }) => { clearTimeout(timer); subs.forEach(d => d.dispose()); resolve(r); };
+    const check = (e?: vscode.TextEditor) => { const r = e && mine(e) ? result(e) : undefined; if (r) done(r); };
+    const subs = [
+      vscode.window.onDidChangeTextEditorSelection(e => check(e.textEditor)),
+      vscode.window.onDidChangeVisibleTextEditors(eds => check(eds.find(mine))),
+    ];
+    const timer = setTimeout(() => done(), ms);
+  });
+}
 
 /** Virtual file system: iecode:/path/X.TcPOU shows the ST view of file:/path/X.TcPOU. */
 class TcStFileSystem implements vscode.FileSystemProvider {
@@ -331,8 +355,17 @@ export function activate(ctx: vscode.ExtensionContext) {
         void warnXmlConflict(u);
         continue;
       }
+      // a search hit, Go to Line … selects in the XML: select the same code in the view
+      const sel = await openedSelection(u);
       const doc = await vscode.workspace.openTextDocument(toView(u));
-      await vscode.window.showTextDocument(doc, { viewColumn: tab.group.viewColumn, preview: tab.isPreview });
+      const editor = await vscode.window.showTextDocument(doc, { viewColumn: tab.group.viewColumn, preview: tab.isPreview });
+      const at = (o: number) => { try { return sel && viewOffset(sel.text, o); } catch { return undefined; } };
+      const from = sel && at(sel.from), to = sel && at(sel.to);
+      if (from !== undefined && !doc.isDirty) {
+        const range = new vscode.Range(doc.positionAt(from), doc.positionAt(to ?? from));
+        editor.selection = new vscode.Selection(range.start, range.end);
+        editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+      }
       // a preview tab may already have been replaced by the ST view
       const still = tab.group.tabs.find(t => t.input instanceof vscode.TabInputText && t.input.uri.toString() === u.toString());
       if (still) await vscode.window.tabGroups.close(still);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { spawnSync } from 'child_process';
-import { decode, encode, hasXmlConflict, ConflictError, sectionsOfXml } from '../src/model';
+import { decode, encode, hasXmlConflict, viewOffset, ConflictError, sectionsOfXml } from '../src/model';
 import { parseXml } from '../src/xml';
 
 const dir = join(__dirname, '..', '..', 'samples');
@@ -134,4 +134,24 @@ test('an unterminated declaration (<!DOCTYPE) throws', () => {
   const r = parseInChild('<a><!DOCTYPE never closed');
   assert.equal(r.error, undefined, 'timed out');
   assert.match(r.stdout, /threw Unterminated/);
+});
+
+test('viewOffset maps a position in the XML (search hit) to the same code in the view', () => {
+  for (const xml of [pou, pou.replace(/\r?\n/g, '\r\n')]) {
+    const v = decode(xml);
+    for (const code of ['_fSpeed := fSetSpeed;', 'Start := TRUE;', 'Speed := _fSpeed;', "'a]]", '>b\';', 'fSpeed : LREAL;']) {
+      const at = xml.indexOf(code);
+      const from = viewOffset(xml, at)!;
+      const want = code === '>b\';' ? v.indexOf("a]]>b") + 3 : v.indexOf(code === "'a]]" ? "'a]]>b" : code);
+      assert.equal(from, want, code);
+      if (!code.includes(']]')) assert.equal(v.slice(from, viewOffset(xml, at + code.length)), code, code);
+    }
+    // outside the ST code: the section's first line
+    const lines = v.split('\n');
+    const lineOf = (o: number) => v.slice(0, o).split('\n').length - 1;
+    assert.equal(lines[lineOf(viewOffset(xml, xml.indexOf('Name="Start"'))!)], '//==== METHOD Start ====');
+    assert.equal(lines[lineOf(viewOffset(xml, xml.indexOf('Name="Get"'))!)], '//==== GET Speed ====');
+    assert.equal(viewOffset(xml, xml.indexOf('<POU')), 0);
+    assert.equal(viewOffset(xml, 0), undefined);
+  }
 });
