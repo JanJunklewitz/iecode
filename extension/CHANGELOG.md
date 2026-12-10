@@ -2,6 +2,11 @@
 
 All notable changes to the IECode extension. Odd minor versions (0.1.x, 0.3.x …) are pre-releases.
 
+## 0.2.28
+
+### ST view
+- A search result (Search view, `Ctrl+Shift+F`) or a `file:line` from Quick Open in a `.TcPOU`, `.TcDUT`, `.TcGVL` or `.TcIO` now selects the found code in the ST view. Before, the ST view opened at the top: search reports lines of the XML file, which differ from the lines of the view. A hit outside the code (an attribute, `LineIds`) goes to the first line of its method, property or action.
+
 ## 0.2.27
 
 ### CLI

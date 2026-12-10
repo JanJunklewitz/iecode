@@ -281,5 +281,19 @@ export async function run(): Promise<void> {
     `resolved: only the stale entry removed and the new file added, BOM and CRLF kept:\n${JSON.stringify(plcprojAfter)}`);
   assert.ok(await until(() => vscode.languages.getDiagnostics(plcprojDoc.uri).length === 0 || undefined), 'no plcproj diagnostics left');
 
+  // a search hit opens the XML file with a selection: the ST view selects the same code (positions differ from the XML)
+  const motorXml = await fs.readFile(path, 'utf8');
+  const hitText = '_fSpeed := fSetSpeed;';
+  const lineStarts = motorXml.split('\n');
+  const hitLine = lineStarts.findIndex(l => l.includes(hitText));
+  const hitCol = lineStarts[hitLine].indexOf(hitText);
+  await vscode.window.showTextDocument(vscode.Uri.file(path),
+    { selection: new vscode.Range(hitLine, hitCol, hitLine, hitCol + hitText.length), preview: true });
+  const hitEd = await until(() => {
+    const e = vscode.window.activeTextEditor;
+    return e?.document.uri.scheme === 'iecode' && e.document.getText(e.selection) === hitText ? e : undefined;
+  });
+  assert.ok(hitEd, `search hit selected in the ST view: ${JSON.stringify(vscode.window.activeTextEditor?.document.getText(vscode.window.activeTextEditor.selection))}`);
+
   console.log('E2E OK');
 }

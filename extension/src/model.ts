@@ -144,23 +144,53 @@ function parseOrConflict(xml: string): XNode {
 /** True when the <LineIds> node holds conflict markers. */
 const conflicted = (n: XNode, xml: string) => CONFLICT_RE.test(xml.slice(n.innerStart, n.innerEnd));
 
-export function decode(xml: string): string {
+/** Where a piece of the XML shows up in the view: a CDATA payload (`text`) or a section element (its header line). */
+interface Segment { xmlStart: number; xmlEnd: number; viewStart: number; text: boolean }
+
+function decodeMapped(xml: string): { view: string; segments: Segment[] } {
   const main = findMain(parseOrConflict(xml));
-  const parts: string[] = [];
+  let view = '';
+  let started = false; // entries are joined with '\n', even empty ones
+  const segments: Segment[] = [];
+  const sep = () => { if (started) view += '\n'; started = true; };
+  const line = (s: string) => { sep(); view += s; };
+  const payload = (n: XNode) => {
+    sep();
+    for (const c of n.cdata ?? []) {
+      segments.push({ xmlStart: c.start + 9, xmlEnd: c.end - 3, viewStart: view.length, text: true });
+      view += nl(c.text);
+    }
+  };
   for (const s of collect(main)) {
-    const lines: string[] = [];
-    if (s.kind !== 'MAIN') lines.push(`//==== ${s.kind} ${s.name} ====`);
-    if (s.decl) lines.push(nl(cdataText(s.decl) ?? ''));
+    segments.push({ xmlStart: s.node.start, xmlEnd: s.node.end, viewStart: view.length + (started ? 1 : 0), text: false });
+    if (s.kind !== 'MAIN') line(`//==== ${s.kind} ${s.name} ====`);
+    if (s.decl) payload(s.decl);
     if (s.impl) {
-      if (s.st) lines.push(IMPL_MARKER, nl(cdataText(s.st) ?? ''));
+      if (s.st) { line(IMPL_MARKER); payload(s.st); }
       else {
         const lang = s.impl.children[0]?.name ?? 'unknown';
-        lines.push(`//---- IMPLEMENTATION (${lang}, read-only - edit in TwinCAT) ----`);
+        line(`//---- IMPLEMENTATION (${lang}, read-only - edit in TwinCAT) ----`);
       }
     }
-    parts.push(lines.join('\n'));
   }
-  return parts.join('\n') + '\n';
+  return { view: view + '\n', segments };
+}
+
+export function decode(xml: string): string {
+  return decodeMapped(xml).view;
+}
+
+/**
+ * Offset in the view of an offset in the XML file (e.g. a search hit): ST code maps character for character,
+ * anything else inside a section (attributes, LineIds …) maps to the section's first line. undefined outside every section.
+ */
+export function viewOffset(xml: string, offset: number): number | undefined {
+  const { segments } = decodeMapped(xml);
+  const code = segments.find(s => s.text && offset >= s.xmlStart && offset <= s.xmlEnd);
+  if (code) return code.viewStart + nl(xml.slice(code.xmlStart, offset)).length;
+  // innermost section: sub-sections (methods, accessors) come after their parent
+  const sec = segments.filter(s => !s.text && offset >= s.xmlStart && offset < s.xmlEnd).pop();
+  return sec?.viewStart;
 }
 
 /** True when the XML structure (not just ST code inside CDATA) has unresolved conflict markers, i.e. decode() throws ConflictError. */
