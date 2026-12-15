@@ -2,6 +2,11 @@
 
 All notable changes to the IECode extension. Odd minor versions (0.1.x, 0.3.x …) are pre-releases.
 
+## 0.2.29
+
+### CLI
+- Built on System.CommandLine 3.0.1 (#90). Commands, options, help and output are unchanged.
+
 ## 0.2.28
 
 ### ST view
