@@ -28,6 +28,6 @@
   <ItemGroup>
     <ProjectReference Include="..\IECode.Core\IECode.Core.csproj" />
     <ProjectReference Include="..\IECode.Automation\IECode.Automation.csproj" />
-    <PackageReference Include="System.CommandLine" Version="3.0.0" />
+    <PackageReference Include="System.CommandLine" Version="3.0.1" />
   </ItemGroup>
 </Project>
