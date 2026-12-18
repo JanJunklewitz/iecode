@@ -2,7 +2,7 @@
 
 All notable changes to the IECode extension. Odd minor versions (0.1.x, 0.3.x …) are pre-releases.
 
-## Unreleased
+## 0.2.30
 
 ### Formatter
 - **Format Document** works in the ST view: indentation, spaces, aligned declarations, keyword case and blank lines, in declarations and implementations. Lines are never wrapped or joined. With VS Code's `editor.formatOnSave` it runs on every save.
