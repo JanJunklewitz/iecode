@@ -1,0 +1,6 @@
+{
+  "structure": [
+    {"rule":"xml-parse","level":"error","line":5,"col":1}
+  ],
+  "code": []
+}

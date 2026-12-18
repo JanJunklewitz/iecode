@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="FB_Other" Id="{00000000-0000-0000-0000-000000000001}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_Other]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[]]></ST>
+    </Implementation>
+    <Method Name="Run" Id="{00000000-0000-0000-0000-000000000001}">
+      <Declaration><![CDATA[(* METHOD x *) METHOD PUBLIC Start : BOOL]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="NoBody" Id="123">
+      <Declaration><![CDATA[METHOD NoBody]]></Declaration>
+    </Method>
+    <Method Name="Abstract" Id="{00000000-0000-0000-0000-000000000004}">
+      <Declaration><![CDATA[METHOD ABSTRACT Abstract]]></Declaration>
+    </Method>
+    <Property Name="Speed" Id="{00000000-0000-0000-0000-000000000005}">
+      <Declaration><![CDATA[PROPERTY Speed : INT]]></Declaration>
+    </Property>
+    <LineIds Name="FB_Other">
+      <LineId Id="1" Count="0" />
+    </LineIds>
+    <LineIds Name="FB_Other.Gone">
+      <LineId Id="1" Count="0" />
+    </LineIds>
+  </POU>
+</TcPlcObject>

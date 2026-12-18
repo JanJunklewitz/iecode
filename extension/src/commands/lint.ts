@@ -1,9 +1,12 @@
-// Object lint: structure findings (raw XML, `file:` documents) and OOP findings (decoded ST view, `iecode:` documents)
+// Object lint: structure findings (raw XML, `file:` documents), code and OOP findings (decoded ST view, `iecode:` documents)
 // in the Problems panel, quick fixes for the safe ones, and "Lint Objects" for the whole workspace.
 // A quick fix is recomputed against the current document text and refused when the text changed since the finding.
 
 import { promises as fs } from 'fs';
+import * as path from 'path';
 import * as vscode from 'vscode';
+import { CODE_RULES, checkCodeView } from '../core/codeRules';
+import { CONFIG_NAME, ConfigError, IECodeConfig, configFor, defaultConfig } from '../core/iecodeConfig';
 import { Finding, Level, applyLevels, summaryText, textVersion } from '../core/findings';
 import { OOP_RULES, checkOop } from '../core/oopRules';
 import { STRUCTURE_RULES, checkStructure } from '../core/structureRules';
@@ -11,12 +14,13 @@ import { buildUnitIndex } from '../core/unitIndex';
 import { Unit, unitOfFile } from '../core/workspace';
 import type { IndexedObject } from '../lang/index';
 import { LibrarySources } from '../lang/librarySources';
+import { decode } from '../model';
 import { WorkspaceState } from '../state';
 
 const SCHEME = 'iecode';
 const SOURCE = 'IECode';
 const OBJECT_FILE = /\.(TcPOU|TcDUT|TcGVL|TcIO)$/i;
-const DEFAULTS: Record<string, Level | 'off'> = Object.fromEntries([...STRUCTURE_RULES, ...OOP_RULES].map(r => [r.id, r.level]));
+const DEFAULTS: Record<string, Level | 'off'> = Object.fromEntries([...STRUCTURE_RULES, ...OOP_RULES, ...CODE_RULES].map(r => [r.id, r.level]));
 const SEVERITY: Record<Level, vscode.DiagnosticSeverity> = {
   error: vscode.DiagnosticSeverity.Error, warning: vscode.DiagnosticSeverity.Warning,
   info: vscode.DiagnosticSeverity.Information, hint: vscode.DiagnosticSeverity.Hint,
@@ -24,7 +28,9 @@ const SEVERITY: Record<Level, vscode.DiagnosticSeverity> = {
 
 const cfg = () => vscode.workspace.getConfiguration('iecode.lint');
 const enabled = () => cfg().get<boolean>('enabled', true);
-const levels = (fs_: Finding[]) => applyLevels(fs_, cfg().get<Record<string, Level | 'off'>>('rules', {}), DEFAULTS);
+/** Rule levels: the VS Code setting wins over .iecode.json, which wins over the default of the rule. */
+const overrides = (c: IECodeConfig) => ({ ...c.lint.rules, ...cfg().get<Record<string, Level | 'off'>>('rules', {}) });
+const levels = (fs_: Finding[], c: IECodeConfig) => applyLevels(fs_, overrides(c), DEFAULTS);
 const isObjectFile = (p: string) => OBJECT_FILE.test(p);
 const key = (p: string) => p.toLowerCase();
 
@@ -37,7 +43,10 @@ export function registerLint(ctx: vscode.ExtensionContext, state: WorkspaceState
   const oopRun = new Map<string, number>();
   const timers = new Map<string, NodeJS.Timeout>();
   let queue: Promise<void> = Promise.resolve();
-  ctx.subscriptions.push(diags, { dispose: () => timers.forEach(t => clearTimeout(t)) });
+  /** Code findings share the `iecode:` URIs with the OOP findings, which replace all of theirs per run: a collection of their own. */
+  const codeDiags = vscode.languages.createDiagnosticCollection('iecode-code');
+  const configDiags = vscode.languages.createDiagnosticCollection('iecode-config');
+  ctx.subscriptions.push(diags, codeDiags, configDiags, { dispose: () => timers.forEach(t => clearTimeout(t)) });
 
   const toDiagnostic = (f: Finding) => {
     const d = new vscode.Diagnostic(new vscode.Range(f.line, f.col, f.endLine, f.endCol), f.message, SEVERITY[f.level]);
@@ -50,22 +59,55 @@ export function registerLint(ctx: vscode.ExtensionContext, state: WorkspaceState
     diags.set(uri, found.map(toDiagnostic));
   };
 
+  /** The .iecode.json that applies to a file; a broken one is reported in the Problems panel and ignored. */
+  const configOf = (file: string): IECodeConfig => {
+    const note = (f: string, messages: string[], severity: vscode.DiagnosticSeverity) => configDiags.set(vscode.Uri.file(f), messages.map(m => {
+      const d = new vscode.Diagnostic(new vscode.Range(0, 0, 0, 1), m.replace(`${f}: `, ''), severity);
+      d.source = SOURCE;
+      return d;
+    }));
+    try {
+      const c = configFor(file);
+      if (c.file) note(c.file, c.warnings, vscode.DiagnosticSeverity.Warning);
+      return c;
+    } catch (e) {
+      if (!(e instanceof ConfigError)) throw e;
+      note(e.file, [e.message], vscode.DiagnosticSeverity.Error);
+      return defaultConfig();
+    }
+  };
+
   /** Text of a file as VS Code sees it: an open (possibly edited) XML document, else the disk. */
   const readXml = async (file: string) => {
     const open = vscode.workspace.textDocuments.find(d => d.uri.scheme === 'file' && key(d.uri.fsPath) === key(file));
     return open ? open.getText() : fs.readFile(file, 'utf8').catch(() => undefined);
   };
 
+  /** The code rules on the ST view: the open document (its positions count), else the decoded file. */
+  const lintCode = (file: string, xml: string, config: IECodeConfig): Finding[] => {
+    const open = vscode.workspace.textDocuments.find(d => d.uri.scheme === SCHEME && key(d.uri.fsPath) === key(file));
+    let view: string;
+    try { view = open ? open.getText() : decode(xml); } catch { return []; }   // no ST view: the structure rules say why
+    // formatting every section costs time: only when the rule is on
+    const format = (overrides(config)['not-formatted'] ?? 'off') !== 'off' ? config.format : undefined;
+    return levels(checkCodeView(view, file, format), config);
+  };
+
   const lintFile = async (file: string): Promise<Finding[]> => {
     const uri = vscode.Uri.file(file);
-    if (!enabled()) { diags.delete(uri); return []; }
+    const view = uri.with({ scheme: SCHEME });
+    if (!enabled()) { diags.delete(uri); codeDiags.delete(view); return []; }
     const raw = await readXml(file);
-    if (raw === undefined) { diags.delete(uri); versions.delete(uri.toString()); return []; }
+    if (raw === undefined) { diags.delete(uri); codeDiags.delete(view); versions.delete(uri.toString()); return []; }
     const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;   // VS Code reports open documents without the BOM
     if (!enabled()) return [];   // switched off while the file was read
-    const found = levels(checkStructure(text, file,{ namingPrefixes: cfg().get<Record<string, string>>('namingPrefixes', {}) }));
+    const config = configOf(file);
+    const namingPrefixes = { ...config.lint.namingPrefixes, ...cfg().get<Record<string, string>>('namingPrefixes', {}) };
+    const found = levels(checkStructure(text, file, { namingPrefixes }), config);
     found.length ? publish(uri, found) : (diags.delete(uri), versions.delete(uri.toString()));
-    return found;
+    const code = lintCode(file, text, config);
+    code.length ? codeDiags.set(view, code.map(toDiagnostic)) : codeDiags.delete(view);
+    return [...found, ...code];
   };
 
   /** Parsed library views, shared by all unit indexes: a library is parsed once, not once per unit and run. */
@@ -99,10 +141,16 @@ export function registerLint(ctx: vscode.ExtensionContext, state: WorkspaceState
     clear();   // the old findings stay visible while the index is built, and when the build fails
     const all: Finding[] = [];
     const uris = new Set<string>();
+    const configs = new Map<string, IECodeConfig>();   // per folder: the files of a unit share them
+    const configIn = (file: string) => {
+      const dir = path.dirname(file);
+      if (!configs.has(dir)) configs.set(dir, configOf(file));
+      return configs.get(dir)!;
+    };
     for (const o of unit.plc.objects) {
       const obj = index.get(o.file);
       if (!obj) continue;
-      const found = levels(checkOop(index, obj));
+      const found = levels(checkOop(index, obj), configIn(o.file));
       if (!found.length) continue;
       const uri = vscode.Uri.file(o.file).with({ scheme: SCHEME });
       publish(uri, found);
@@ -157,11 +205,12 @@ export function registerLint(ctx: vscode.ExtensionContext, state: WorkspaceState
     vscode.workspace.onDidOpenTextDocument(d => { const f = objectFileOf(d); if (f) schedule(f, 0); }),
     // an edit makes the findings of that document stale until the next save
     vscode.workspace.onDidChangeTextDocument(e => {
-      if (e.contentChanges.length && e.document.uri.scheme === SCHEME && diags.has(e.document.uri)) diags.delete(e.document.uri);
+      if (!e.contentChanges.length || e.document.uri.scheme !== SCHEME) return;
+      for (const c of [diags, codeDiags]) if (c.has(e.document.uri)) c.delete(e.document.uri);
     }),
     vscode.workspace.onDidChangeConfiguration(e => {
       if (!e.affectsConfiguration('iecode.lint')) return;
-      if (!enabled()) { diags.clear(); versions.clear(); oopUris.clear(); return; }
+      if (!enabled()) { diags.clear(); codeDiags.clear(); versions.clear(); oopUris.clear(); return; }
       scheduleAll();
       lintOpenDocuments();   // levels, prefixes and the switch also change the structure findings of open files
     }),
@@ -170,6 +219,10 @@ export function registerLint(ctx: vscode.ExtensionContext, state: WorkspaceState
     libraries.onDidChange(scheduleAll),
   );
   lintOpenDocuments();
+
+  const configs = vscode.workspace.createFileSystemWatcher(`**/${CONFIG_NAME}`);
+  const configChanged = () => { configDiags.clear(); scheduleAll(); lintOpenDocuments(); };
+  ctx.subscriptions.push(configs, configs.onDidChange(configChanged), configs.onDidCreate(configChanged), configs.onDidDelete(configChanged));
 
   ctx.subscriptions.push(vscode.commands.registerCommand('iecode.lintObjects', async () => {
     if (!enabled()) { void vscode.window.showInformationMessage('IECode: object lint is off (iecode.lint.enabled).'); return; }

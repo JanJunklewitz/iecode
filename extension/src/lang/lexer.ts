@@ -29,7 +29,7 @@ PVOID HRESULT BIT
 
 const IDENT = /[A-Za-z_][A-Za-z0-9_]*/y;
 // time / date literals first (T#1s would otherwise lex as the typed integer T#1)
-const NUMBER = /(?:(?:LTIME|TIME|LTOD|TOD|TIME_OF_DAY|LDATE|DATE|LDT|DT|DATE_AND_TIME|LT|T|D)#[\w:.+-]+)|(?:(?:[A-Za-z_]+#)?(?:2#[01_]+|8#[0-7_]+|16#[0-9A-Fa-f_]+|[0-9][0-9_]*(?:\.[0-9_]+)?(?:[eE][+-]?[0-9]+)?))/y;
+const NUMBER = /(?:(?:LTIME|TIME|LTOD|TOD|TIME_OF_DAY|LDATE|DATE|LDT|DT|DATE_AND_TIME|LT|T|D)#[\w:.+-]+)|(?:(?:[A-Za-z_]+#)?(?:2#[01_]+|8#[0-7_]+|16#[0-9A-Fa-f_]+|[0-9][0-9_]*(?:\.[0-9_]+)?(?:[eE][+-]?[0-9]+)?))/iy;
 const OPS = [':=', '=>', '<>', '<=', '>=', '..', '**', '^', '(', ')', '[', ']', ',', ';', ':', '.', '+', '-', '*', '/', '<', '>', '=', '&', '#'];
 
 /** Section headers of the IECode view (//==== METHOD X ====) are kept as single tokens. */

@@ -1,0 +1,2 @@
+TYPE T_Name : STRING[80];
+END_TYPE

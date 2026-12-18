@@ -1,0 +1,13 @@
+{
+  "structure": [
+    {"rule":"file-name-mismatch","level":"warning","line":3,"col":14}
+  ],
+  "code": [
+    {"rule":"not-formatted","level":"off","section":"MAIN decl","line":3,"col":1},
+    {"rule":"real-equality","level":"warning","section":"MAIN impl","line":1,"col":6},
+    {"rule":"real-equality","level":"warning","section":"MAIN impl","line":3,"col":6},
+    {"rule":"real-equality","level":"warning","section":"MAIN impl","line":5,"col":6},
+    {"rule":"real-equality","level":"warning","section":"MAIN impl","line":9,"col":6},
+    {"rule":"real-equality","level":"warning","section":"METHOD Shadow impl","line":1,"col":22}
+  ]
+}

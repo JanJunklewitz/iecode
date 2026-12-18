@@ -65,7 +65,7 @@ ADS Scope exists. Add: export to CSV, save / load a recording, and an AI-readabl
 
 ### F. Formatter for ST
 
-Effort S-M (1-2 days with the vendored engine, about a week if written from scratch).
+Built 2026-12-17.
 
 TcTidier proves demand. A formatter that works on the ST view and writes back into the XML keeps the "one source of truth" property. Important: only touch the code lines (no XML churn), idempotent, config file in the repo.
 
@@ -76,25 +76,11 @@ TcTidier proves demand. A formatter that works on the ST view and writes back in
 - TypeScript, like our extension. The engine is in `src/native/` (about 37 KB, 10 files). `formatSt(code, config)` and `formatDocumentText(text)` take plain text and return text. `formatter.ts` does not import `vscode`; only `config.ts` uses `fs` / `path` to load the config file.
 - Young and small: version 0.1.4, 4 stars, 30 commits, last push 2026-03-23. No npm package found, only the Marketplace extension.
 
-**Options considered:**
-1. **Vendor the engine** (chosen): copy `src/native/` into our extension, call `formatSt` on the ST text, the existing save path writes the result into the XML. Reuses `.tctidier.json`, so teams with TcTidier get the same result.
-2. Tell users to install TcTidier next to IECode: no integration. It formats `.TcPOU` XML directly and does not know our ST view.
-3. npm dependency: not possible, no package.
-4. Write our own: about a week, and no gain over option 1.
-
-**How we keep the vendored copy current (chosen: sync script).**
-- `scripts/sync-tctidier.ps1 <commit-or-tag>` downloads `src/native/` and the `LICENSE` of that commit into `extension/src/vendor/tctidier/`.
-- `VENDOR.md` next to it records the upstream commit currently in use.
-- An update is: run the script with the new commit, read `git diff`, run the tests. Every upstream change is visible before it lands.
-- We do not edit the vendored files. Our own wrapper (`format.ts`) calls `formatSt`; a needed fix goes in as a `.patch` file that the script applies after copying, so the next sync does not overwrite it.
-- `formatSt` / `formatDocumentText` are not a promised API; a changed signature shows up as a compile error.
-- Rejected: `git subtree` and git submodules. Both bring the whole upstream repo (benchmarks, docs, extension code) into our tree or checkout; submodules also complicate CI and VSIX packaging.
-
-**Checks before adopting** (about 2 hours):
-- Idempotent: formatting twice gives the same result.
-- Nothing changes inside strings, comments and pragmas (`protection.ts` looks like it handles this).
-- Runs on our `testdata/` without diff noise; add a test "format, format again, result equal".
-- Ask the author whether a shared library would be acceptable, which would avoid a fork to maintain.
+**Decision (2026-12-17, replaces the earlier plan to vendor TcTidier): own token-based engine**, written in TypeScript for the extension and in C# for the CLI. Both run the same cases in `testdata/st-format`.
+- TcTidier works with regular expressions, not tokens: no nested comments, `''` instead of the IEC escape `$'`, no keyword case. It is TypeScript only, so the CLI would have needed Node.
+- [TcBlack](https://github.com/Roald87/TcBlack) (MIT, C#) formats only declarations according to its manual.
+- The engine changes whitespace and keyword case only. It compares the tokens before and after and leaves the section alone when anything else differs.
+- Rejected: telling users to install TcTidier next to IECode (does not know our ST view); an npm dependency (no package exists).
 
 ### G. XML structure checks and OOP rules
 
@@ -149,7 +135,6 @@ Effort S each.
 
 - Is online value display feasible for FB instances without ambiguity? (needs a prototype)
 - Which TwinCAT logger source is stable enough for the diagnostics and the log viewer?
-- Formatter: decided to vendor the TcTidier engine with a sync script (see F). Still open: whether it passes the checks listed there.
 
 ## 6. IO and config views: what others do
 

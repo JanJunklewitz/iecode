@@ -1,0 +1,7 @@
+{
+  "structure": [
+    {"rule":"file-name-mismatch","level":"warning","line":3,"col":14},
+    {"rule":"naming-prefix","level":"hint","line":3,"col":14}
+  ],
+  "code": []
+}

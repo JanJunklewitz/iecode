@@ -1,0 +1,12 @@
+{
+  "structure": [
+    {"rule":"file-name-mismatch","level":"warning","line":3,"col":14}
+  ],
+  "code": [
+    {"rule":"unused-variable","level":"warning","section":"MAIN decl","line":6,"col":12},
+    {"rule":"not-formatted","level":"off","section":"MAIN decl","line":7,"col":1},
+    {"rule":"unused-variable","level":"warning","section":"MAIN decl","line":13,"col":5},
+    {"rule":"unused-variable","level":"warning","section":"METHOD Broken decl","line":3,"col":5},
+    {"rule":"unused-variable","level":"warning","section":"METHOD Other decl","line":3,"col":5}
+  ]
+}

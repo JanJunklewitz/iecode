@@ -2,6 +2,24 @@
 
 All notable changes to the IECode extension. Odd minor versions (0.1.x, 0.3.x …) are pre-releases.
 
+## Unreleased
+
+### Formatter
+- **Format Document** works in the ST view: indentation, spaces, aligned declarations, keyword case and blank lines, in declarations and implementations. Lines are never wrapped or joined. With VS Code's `editor.formatOnSave` it runs on every save.
+- **IECode: Format Objects…** (command palette, project or folder in the IECode view) formats many files at once, after a question with the number of files.
+- A section with unclosed blocks, brackets, comments or strings is left as it is. `// iecode:format-off` … `// iecode:format-on` protects lines.
+
+### Linter
+- **New Structured Text rules**: `no-effect-statement` (`a = b;`), `unused-variable`, `real-equality`, `empty-branch`, `empty-statement`, `case-without-else` and `not-formatted` (off by default). `// iecode:ignore <rule>` hides a finding.
+- **`.iecode.json`** holds the formatter settings, rule levels and naming prefixes of a repository, for the editor and the CLI. The `iecode.lint.*` settings win over it.
+
+### CLI
+- **`iecode format`** formats object files with the same result as the extension; `--check` (exit code 21) for CI, `--diff` shows the changed lines. No TwinCAT needed.
+- **`iecode lint`** checks the XML structure and the Structured Text rules; `--rule`, `--fail-on` (exit code 22). No TwinCAT needed.
+
+### Fixed
+- Time literals in lower case (`t#2m3s`) are read as one literal.
+
 ## 0.2.29
 
 ### CLI

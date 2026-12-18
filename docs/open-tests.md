@@ -62,6 +62,15 @@ Implemented and unit-tested; these parts need a real TwinCAT PC (ordered by risk
 - [ ] **`CoCancelCall` (D)**: check that it cancels a DTE call blocked by a dialog.
 - [ ] **Review fixes of #70/#71**: `--tc auto` falls back to the shell's default version for commands that do not save; a failed publish keeps the staged library; `shells list/kill` survive a record they cannot remove; `lib save-all` reports a dialog failure once and keeps `error`/`hint` with `--fail-fast`. Steps are in the checklist.
 - [ ] **Error List (A)**: it was not readable on 4024.66 or 4026.28 ("Specified cast is not valid"), so the Error List merge is untested against a real shell.
+## ST formatter and code lint
+
+Both engines pass the shared cases and gave byte-identical results on 3,015 generated and sample files. These parts need TwinCAT or a real project. Work on a copy or a clean git tree.
+
+- [ ] **XAE accepts formatted objects**: build a project, run `iecode format`, build again: same errors and warnings. Also open a formatted object in XAE, save it and check that the diff shows only the recreated `LineIds`.
+- [ ] **Breakpoints and online change** after formatting: XAE recreates the `LineIds`; check that a breakpoint still hits its line, and whether XAE asks for a download although only whitespace changed.
+- [ ] **Real project, format**: `iecode format`, then `iecode format --check` must exit 0. Review the diff, above all multi-line calls, `CASE` labels and aligned comments.
+- [ ] **Real project, lint**: `iecode lint -v`: note false positives per rule, above all `unused-variable` and `real-equality`.
+
 ## Other branches in flight
 
 Taken from the section "Branches in flight" of `TODO.md` on `docs/todo-branches-in-flight` (state of 2026-11-19). All are rebased on `origin/main` 0.2.20 and pass their unit tests; the items are the manual checks and known open points, nothing here has been seen by hand yet.

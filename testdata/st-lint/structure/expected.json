@@ -1,0 +1,14 @@
+{
+  "structure": [
+    {"rule":"guid-unique","level":"error","line":8,"col":28},
+    {"rule":"guid-format","level":"error","line":14,"col":31},
+    {"rule":"file-name-mismatch","level":"warning","line":3,"col":14},
+    {"rule":"name-mismatch","level":"error","line":8,"col":19},
+    {"rule":"member-structure","level":"error","line":14,"col":19},
+    {"rule":"member-structure","level":"error","line":20,"col":21},
+    {"rule":"lineids-orphan","level":"warning","line":26,"col":20}
+  ],
+  "code": [
+    {"rule":"not-formatted","level":"off","section":"METHOD Abstract decl","line":1,"col":1}
+  ]
+}

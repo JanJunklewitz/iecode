@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="F_Unused" Id="{00000000-0000-0000-0000-000000000001}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION F_Unused : INT
+VAR_INPUT
+    nInput : INT;
+END_VAR
+VAR
+    nUsed, nUnused : INT;
+    cSize : INT := 3;
+    aUsed : ARRAY[0..cSize] OF INT; (* nUnused *)
+    Final : BOOL; // iecode:ignore unused-variable
+    bIo AT %IX0.0 : BOOL;
+END_VAR
+VAR_TEMP
+    nTemp : INT;
+END_VAR
+VAR_STAT
+    nStat : INT;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[F_Unused := NUSED + aUsed[0]; // nTemp]]></ST>
+    </Implementation>
+    <Method Name="Broken" Id="{00000000-0000-0000-0000-000000000002}">
+      <Declaration><![CDATA[METHOD Broken
+VAR
+    x : INT;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[IF a THEN]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="Other" Id="{00000000-0000-0000-0000-000000000003}">
+      <Declaration><![CDATA[METHOD Other
+VAR
+    y : INT;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

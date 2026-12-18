@@ -1,0 +1,13 @@
+WHILE a AND
+    b DO
+    c();
+END_WHILE
+REPEAT
+    d();
+UNTIL e
+    OR f
+END_REPEAT
+FOR i := 1 TO 3 DO
+    IF g THEN EXIT; END_IF
+    CONTINUE;
+END_FOR
