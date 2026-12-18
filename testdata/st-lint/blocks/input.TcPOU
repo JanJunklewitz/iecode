@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="FB_Blocks" Id="{00000000-0000-0000-0000-000000000001}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_Blocks
+VAR
+    nUnusedInBlock : INT;
+    a : BOOL;
+    s : INT;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[IF a THEN
+ELSIF s = 1 THEN
+    // nothing to do
+ELSE
+    ;
+END_IF;
+WHILE a DO
+END_WHILE
+CASE s OF
+    1:
+    2: ;
+    3: s := 4;;
+END_CASE
+CASE s OF
+    1: s := 2;
+ELSE
+END_CASE
+REPEAT
+    s := s + 1;
+UNTIL s = 3
+END_REPEAT
+IF a THEN
+    IF a THEN s := 1; END_IF;
+    ;
+END_IF
+]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

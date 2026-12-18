@@ -13,6 +13,7 @@ import * as objects from './commands/objects';
 import * as projectFiles from './commands/projectFiles';
 import * as projectCheck from './commands/projectCheck';
 import { registerLint } from './commands/lint';
+import { registerFormat } from './commands/format';
 import { registerIoLinkChecks } from './commands/ioLinkChecks';
 import * as engineering from './commands/engineering';
 import * as language from './lang/providers';
@@ -213,6 +214,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   projectFiles.register(ctx, state);
   projectCheck.register(ctx, state);
   registerLint(ctx, state, libraries);
+  registerFormat(ctx, state);
   registerIoLinkChecks(ctx, state);
   engineering.register(ctx, state);
   registerUml(ctx, state, lang);

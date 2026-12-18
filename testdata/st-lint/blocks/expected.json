@@ -1,0 +1,15 @@
+{
+  "structure": [
+    {"rule":"file-name-mismatch","level":"warning","line":3,"col":14}
+  ],
+  "code": [
+    {"rule":"not-formatted","level":"off","section":"MAIN decl","line":4,"col":1},
+    {"rule":"empty-branch","level":"info","section":"MAIN impl","line":1,"col":1},
+    {"rule":"empty-branch","level":"info","section":"MAIN impl","line":7,"col":1},
+    {"rule":"case-without-else","level":"hint","section":"MAIN impl","line":9,"col":1},
+    {"rule":"empty-branch","level":"info","section":"MAIN impl","line":10,"col":5},
+    {"rule":"empty-statement","level":"info","section":"MAIN impl","line":12,"col":15},
+    {"rule":"empty-branch","level":"info","section":"MAIN impl","line":16,"col":1},
+    {"rule":"empty-statement","level":"info","section":"MAIN impl","line":24,"col":5}
+  ]
+}

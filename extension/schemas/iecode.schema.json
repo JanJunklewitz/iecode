@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "IECode: formatter and lint settings shared by the VS Code extension and the iecode CLI",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "indent": {
+          "description": "auto: a tab when the file's first indented line starts with one, else 4 spaces. tab, or a number of spaces.",
+          "oneOf": [{ "enum": ["auto", "tab"] }, { "type": "integer", "minimum": 1, "maximum": 16 }],
+          "default": "auto"
+        },
+        "alignDeclarations": { "description": "Align types, initial values and trailing comments of adjacent declarations.", "type": "boolean", "default": true },
+        "uppercaseKeywords": { "description": "Write keywords and elementary types in upper case.", "type": "boolean", "default": true }
+      }
+    },
+    "lint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rules": {
+          "description": "Severity per rule id, or off.",
+          "type": "object",
+          "additionalProperties": { "enum": ["error", "warning", "info", "hint", "off"] }
+        },
+        "namingPrefixes": {
+          "description": "Name prefix per object kind (FUNCTION_BLOCK, PROGRAM, FUNCTION, INTERFACE, STRUCT, UNION, ENUM, ALIAS, GVL) for the rule naming-prefix.",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    }
+  }
+}

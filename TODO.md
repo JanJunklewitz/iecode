@@ -14,7 +14,7 @@ Ranked by value for the effort (checked 2026-11-17 against the items below and [
 
 Items 2, 3, 4 and 7 are planned in the [small items master plan](docs/superpowers/plans/2026-11-17-small-items-master-plan.md) (branch `feature/ads-state-and-tree-filter`): [A auto write expiry](docs/superpowers/plans/2026-11-17-small-items-a-auto-write-expiry.md), [B sampling notice](docs/superpowers/plans/2026-11-17-small-items-b-sampling-notice.md), [C `ads_state`](docs/superpowers/plans/2026-11-17-small-items-c-ads-state.md), [D tree filter](docs/superpowers/plans/2026-11-17-small-items-d-tree-filter.md).
 
-Not now: same-cycle batch write, event order across tasks (both deferred by decision 2026-11-09), the log file viewer, the formatter (both need a design first).
+Not now: same-cycle batch write, event order across tasks (both deferred by decision 2026-11-09), the log file viewer (needs a design first).
 
 ## Branches in flight
 
@@ -94,7 +94,7 @@ The single branches below are still the stacked pull requests of the same conten
 - [ ] **ADS wishlist plan C, task C8**: no pin test for protocol entry 2 and no CLI release; deliberately after the live checks. Plan D tasks D6 and D6b (which build runs on the target, loaded build against the workspace build), D8 and plan E task E9 (releases) are not started.
 - [ ] **ADS wishlist plan E**: E2 (sample rate per symbol), E6 (alarms) and E7 (PLC cycle timestamps) are not started; their spikes need a PLC. E3 (connection and sampling notices) is covered by small items plan B except the resume notice after a download.
 - [x] Small: the Copilot `prepared`-decision test for a lapsed auto-approve window is in `writeGate.test.ts`. It drives the real arming rules at two moments through the gate; the production wiring of the decision (`aiSettings.ts`) needs VS Code and is not covered.
-- Deferred by their plans, not gaps: the plot break in the ADS Scope, keep-alive after the last AI call, a CLI `iecode lint`, unused variables, object moves in the history, the log viewer's AI question, source tree filter, custom format editor and Restricted Mode.
+- Deferred by their plans, not gaps: the plot break in the ADS Scope, keep-alive after the last AI call, object moves in the history, the log viewer's AI question, source tree filter, custom format editor and Restricted Mode.
 - Manual checks of all of these: see [docs/open-tests.md](docs/open-tests.md).
 
 ## CLI: build and library workflow at scale
@@ -273,8 +273,6 @@ Already there (documentation only): `lib save -o <dir>`, `ws release --bump --no
 - [ ] **git blame per method**: blame for a method, property or action of the ST view instead of XML lines.
   - Plan: [A](docs/superpowers/plans/2026-11-18-object-analysis-a-object-spans-and-blame.md).
   - Research: same section as above. Prior art: [Explorer for TwinCAT](https://marketplace.visualstudio.com/items?itemName=thanhdang.explorer-for-twincat) (optional line blame, known to misattribute the first and last line of a section).
-- [ ] **ST formatter on the TcTidier engine**: "Format Document" for the ST view; the result is written back into the XML like any edit. Config: `.tctidier.json` (indent, alignment of declarations / assignments / named parameters, blank lines between CASE branches, one-line IF, print width).
-  - Research and decisions: [docs/research/feature-ideas.md](docs/research/feature-ideas.md#f-formatter-for-st). Engine: [CodePiercerTechnology/TcTidier](https://github.com/CodePiercerTechnology/TcTidier) (MIT, TypeScript, `src/native/` has no `vscode` dependency).
-  - Decision: vendor `src/native/` into the extension and refresh it with `scripts/sync-tctidier.ps1 <commit>` (records the commit in `VENDOR.md`, copies the licence, applies local `.patch` files). No local edits of vendored files; `git subtree` and submodules rejected.
-  - Before adopting (about 2 hours): idempotent, nothing changed inside strings / comments / pragmas, no diff noise on `testdata/`, add a "format twice" test; ask the author about a shared library.
-  - Also: add the TcTidier copyright to `NOTICE`.
+- [x] **ST formatter and code lint**: "Format Document" and "Format Objects…" in the extension, `iecode format` and `iecode lint` in the CLI, one `.iecode.json` for both. Built 2026-12-17.
+  - Decision: own token-based engine in TypeScript and C#, held equal by the shared cases in `testdata/st-format` and `testdata/st-lint`. It replaces the plan to vendor TcTidier; reasons in [docs/research/feature-ideas.md](docs/research/feature-ideas.md#f-formatter-for-st).
+  - Open: a hand check in TwinCAT XAE, see [docs/open-tests.md](docs/open-tests.md). Not built: wrapping long lines, aligned assignments outside declarations, range formatting, autofix in `iecode lint`, OOP rules in the CLI.

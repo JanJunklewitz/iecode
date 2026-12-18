@@ -99,6 +99,7 @@
         ]
       }
     ],
+    "jsonValidation": [{ "fileMatch": ".iecode.json", "url": "./schemas/iecode.schema.json" }],
     "grammars": [
       {
         "language": "twincat-st",
@@ -210,6 +211,11 @@
       {
         "command": "iecode.lintObjects",
         "title": "Lint Objects",
+        "category": "IECode"
+      },
+      {
+        "command": "iecode.formatObjects",
+        "title": "Format Objects…",
         "category": "IECode"
       },
       {
@@ -1122,6 +1128,11 @@
           "group": "0_build@2"
         },
         {
+          "command": "iecode.formatObjects",
+          "when": "view == iecode.projects && viewItem =~ /^(unit\\.|folder$)/",
+          "group": "3_format@1"
+        },
+        {
           "command": "iecode.clean",
           "when": "isWindows && view == iecode.projects && viewItem =~ /^unit\\..*\\.sln$/",
           "group": "0_build@3"
@@ -1719,7 +1730,7 @@
           "type": "object",
           "default": {},
           "additionalProperties": { "enum": ["error", "warning", "info", "hint", "off"] },
-          "markdownDescription": "Severity per lint rule id (`error`, `warning`, `info`, `hint`) or `off`. Rules: `xml-parse`, `merge-conflict`, `guid-format`, `guid-unique`, `name-mismatch`, `file-name-mismatch`, `member-structure`, `lineids-orphan`, `naming-prefix`, `signature-mismatch`, `final-violation`, `abstract-instantiation`, `unresolved-base`, `io-dead-link`, `io-type-changed`, `io-unlinked`, `io-channel-twice`, `io-channel-twice-weak`, `io-not-built`, `io-links-incomplete`."
+          "markdownDescription": "Severity per lint rule id (`error`, `warning`, `info`, `hint`) or `off`. Rules: `xml-parse`, `merge-conflict`, `guid-format`, `guid-unique`, `name-mismatch`, `file-name-mismatch`, `member-structure`, `lineids-orphan`, `naming-prefix`, `signature-mismatch`, `final-violation`, `abstract-instantiation`, `unresolved-base`, `io-dead-link`, `io-type-changed`, `io-unlinked`, `io-channel-twice`, `io-channel-twice-weak`, `io-not-built`, `io-links-incomplete`, `no-effect-statement`, `unused-variable`, `real-equality`, `empty-branch`, `empty-statement`, `case-without-else`, `not-formatted` (off by default). `.iecode.json` sets the same for the editor and `iecode lint`; this setting wins over it."
         },
         "iecode.lint.namingPrefixes": {
           "type": "object",

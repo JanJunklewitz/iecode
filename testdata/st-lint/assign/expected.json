@@ -1,0 +1,11 @@
+{
+  "structure": [
+    {"rule":"file-name-mismatch","level":"warning","line":3,"col":14}
+  ],
+  "code": [
+    {"rule":"not-formatted","level":"off","section":"MAIN decl","line":4,"col":1},
+    {"rule":"no-effect-statement","level":"warning","section":"MAIN impl","line":1,"col":3},
+    {"rule":"not-formatted","level":"off","section":"MAIN impl","line":8,"col":1},
+    {"rule":"no-effect-statement","level":"warning","section":"MAIN impl","line":11,"col":3}
+  ]
+}

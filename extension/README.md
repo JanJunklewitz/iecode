@@ -51,6 +51,8 @@ FB_Motor.TcPOU (XML on disk)                 Editor (iecode:/…/FB_Motor.TcPOU)
 | **Project file sync**: object files (`.TcPOU`, `.TcDUT`, `.TcGVL`, `.TcIO`, `.TcTTO`, `.TcVIS`, `.TcGTLO`, `.TcTLO`, `.TcIPO`, `.TcGIPO`, `.TcVMO`) and folders created, pasted, dragged, renamed, moved or deleted in the VS Code Explorer are added to, moved in or removed from the `.plcproj`; an empty new `.TcPOU` / `.TcDUT` / `.TcGVL` / `.TcIO` gets a template named after the file, a copy gets the file's name and new GUIDs (`iecode.syncProjectFiles`) | ✔ | ✔ |
 | **Project file check**: a `.plcproj` that doesn't match the files on disk (TwinCAT XAE didn't save the project properly) is underlined in the editor and listed in the Problems panel: entries of missing files and folders, duplicate entries, paths whose case differs from the disk, object files no entry lists. Quick fixes repair one entry; **Resolve Project File** (editor title, context menu, IECode view, command palette) repairs the whole file after a summary and a diff preview, leaving everything else byte-identical (`iecode.checkProjectFiles`) | ✔ | ✔ |
 | **Language features**: go to definition, find references, rename symbol, hover, completion after `.`, workspace symbols (Ctrl+T), live checks (unclosed IF/FOR/…, END_VAR, duplicate variables, ARRAY initializers: element count against the bounds, missing / double / trailing commas; hover an element for its index) | ✔ | ✔ |
+| **Formatter**: **Format Document** (also on save, with VS Code's `editor.formatOnSave`) in the ST view, **Format Objects…** on a project or folder in the IECode view. Indentation, spaces, aligned declarations, keyword case, blank lines; lines are never wrapped or joined ([rules and settings](#formatter-and-linter)) | ✔ | ✔ |
+| **Linter**: XML structure, object-oriented rules and Structured Text rules (`a = b;` instead of `:=`, unused local variables, `=` on REAL …) on open and save in the Problems panel; **Lint Objects** checks the whole workspace | ✔ | ✔ |
 | **Workspace**: several solutions and loose `.plcproj` files, library links (⇄ workspace / pinned), dependency graph and build order | ✔ | ✔ |
 | **Library manager** (Installed / Updates / Consolidate / Browse) on the `.plcproj` files; sources: workspace, TwinCAT library repository, folders | ✔ | ✔ |
 | **Library sources**: referenced `.library` files (repository or library folders, and the libraries they reference) are read without TwinCAT: go to definition / find references / hover / completion into library POUs, DUTs, GVLs and interfaces (also `Tc2_Standard.TON`), read-only ST views, objects and members under each reference in the tree | ✔ | ✔ |
@@ -87,6 +89,9 @@ FB_Motor.TcPOU (XML on disk)                 Editor (iecode:/…/FB_Motor.TcPOU)
 | `iecode.libraryRepository` | `""` | Library repository; empty: `%TWINCAT3DIR%\Components\Plc\Managed Libraries` |
 | `iecode.librarySources` | `[]` | Extra folders with `<Name>_<Version>.library` files |
 | `iecode.showXae` | `false` | Show the XAE window while the CLI works |
+| `iecode.lint.enabled` | `true` | Check object files on open and save |
+| `iecode.lint.rules` | `{}` | Severity per lint rule (`error`, `warning`, `info`, `hint`) or `off`; wins over `.iecode.json` |
+| `iecode.lint.namingPrefixes` | `{}` | Name prefix per object kind, e.g. `{ "FUNCTION_BLOCK": "FB_" }`; wins over `.iecode.json` |
 | `iecode.ads.target` | `local` | Target of the ADS Watch view: `local` or an AMS NetId |
 | `iecode.ads.port` | `851` | ADS port of the PLC runtime |
 | `iecode.ads.sampleIntervalMs` | `100` | How often watched values are read (10 … 5000 ms; below ~16 ms Windows timers make it slower) |
@@ -95,6 +100,34 @@ FB_Motor.TcPOU (XML on disk)                 Editor (iecode:/…/FB_Motor.TcPOU)
 | `iecode.logViewer.formats` | `[]` | Own log formats for the Log Viewer (regex with named groups `seq`, `time`, `level`, `source`, `message`), tried before the built-in ones |
 | `iecode.logViewer.gapSeconds` | `5` | Mark a gap above an entry that comes more than this many seconds after the previous one; `0` turns the marks off |
 | `iecode.logViewer.groupRepeats` | `false` | Show consecutive repeats of the same entry as one row with a count |
+
+## Formatter and linter
+
+`iecode format` and `iecode lint` ([CLI](https://github.com/JanJunklewitz/iecode/blob/main/cli/README.md#format-and-lint)) use the same rules and give the same result, so CI can check what the editor does.
+Settings for both go into `.iecode.json`; the nearest one in the folder of the file or above it counts. All keys are optional, these are the defaults (except `rules` and `namingPrefixes`, which are empty):
+
+```json
+{
+  "format": { "indent": "auto", "alignDeclarations": true, "uppercaseKeywords": true },
+  "lint": { "rules": { "case-without-else": "off" }, "namingPrefixes": { "FUNCTION_BLOCK": "FB_" } }
+}
+```
+
+- `indent`: `auto` (a tab if the first indented line starts with one, else 4 spaces), `tab`, or a number of spaces. The formatter reads only this file, not the editor's tab size.
+- `// iecode:format-off` … `// iecode:format-on` leaves the lines between them as they are.
+- A section is left alone, with a message, when its blocks, brackets, comments or strings are not closed or it has merge conflict markers. After formatting, the code is compared with the original: only whitespace and keyword case may differ.
+
+| Structured Text rule | Level | Finds |
+|---|---|---|
+| `no-effect-statement` | warning | `a = b;` as a statement, where `:=` was probably meant |
+| `unused-variable` | warning | `VAR` / `VAR_TEMP` of a method or function that is never used |
+| `real-equality` | warning | `=` or `<>` with a REAL literal, or with a variable the file declares as REAL / LREAL |
+| `empty-branch` | info | a branch or loop with neither a statement nor a comment |
+| `empty-statement` | info | a stray `;` (not a lone `;` as the only statement of a branch) |
+| `case-without-else` | hint | `CASE` without `ELSE` |
+| `not-formatted` | off | a section the formatter would change |
+
+`// iecode:ignore <rule>` at the end of a line, or alone on the line above, hides a finding of these rules.
 
 ## How it works
 
@@ -154,6 +187,7 @@ Or open this folder in VS Code and press F5.
 - Project file sync only follows changes made in VS Code. Files that git, TwinCAT or a script create or delete are not added to or removed from the `.plcproj`. An empty new visualization, task, text list, image pool or visualization manager file is not added: create those in TwinCAT XAE, or copy an existing one.
 - Renaming an object in the tree renames the file, its declaration and the `.plcproj` entry, but not references to it in other objects (use **Rename Symbol** for variables and members).
 - Name resolution covers locals, members, EXTENDS, qualified names, arrays, pointers, GVLs and enums of the workspace and of referenced libraries with sources (`.library`). A `.compiled-library` (e.g. most Beckhoff libraries) has no sources: its symbols are not known. Of a library, the version TwinCAT would use is read (`*`: the newest available).
+- The formatter and the Structured Text lint rules look at one file at a time: `real-equality` does not see the type of a member or of a variable declared in another object. Only Structured Text is formatted, not the code in CFC, FBD, LD or SFC bodies.
 - Compiler messages are mapped to the ST view by object name; for errors in declarations the line may be off.
 - The ADS interface from source code has no sizes and ignores conditional pragmas. It doesn't know types from libraries: library GVLs (e.g. each library's `Global_Version`) and members inherited from library function blocks are missing. The build output (`.tmc`) is exact.
 - Visualization editor: elements can't be added or deleted yet, and the drawing is an approximation (no images, styles

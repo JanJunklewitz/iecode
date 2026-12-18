@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="FB_Reals" Id="{00000000-0000-0000-0000-000000000001}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_Reals
+VAR
+    f : LREAL;
+    g : REAL;
+    n : INT;
+    arr : ARRAY[0..1] OF REAL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[IF f = g THEN n := 1; END_IF
+IF n = 1 THEN n := 1; END_IF
+IF n <> 1.5 THEN n := 1; END_IF
+IF st.f = 2 THEN n := 1; END_IF
+IF 3 = f THEN n := 1; END_IF
+IF 3 = f.x THEN n := 1; END_IF
+IF f >= 1.0 THEN n := 1; END_IF
+IF n = 16#1E3 THEN n := 1; END_IF
+IF n = -1e3 THEN n := 1; END_IF
+IF t = T#1.5s THEN n := 1; END_IF
+]]></ST>
+    </Implementation>
+    <Method Name="Shadow" Id="{00000000-0000-0000-0000-000000000002}">
+      <Declaration><![CDATA[METHOD Shadow : BOOL
+VAR_INPUT
+    f : INT;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[Shadow := f = 1 OR g = 1;]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

@@ -40,6 +40,18 @@ export async function run(): Promise<void> {
   await fs.writeFile(path, after.replace('bEnable := TRUE;', 'bEnable := FALSE;'));
   await new Promise(r => setTimeout(r, 2500));
   assert.ok(vscode.window.activeTextEditor!.document.getText().includes('bEnable := FALSE;'), 'reloaded after external change');
+  // Format Document on the ST view, saved into the XML; the code rules report the comparison used as a statement
+  const fdoc = vscode.window.activeTextEditor!.document;
+  await vscode.window.activeTextEditor!.edit(b => b.insert(fdoc.positionAt(fdoc.getText().indexOf('bEnable := FALSE;')), 'if bEnable then\nbEnable=fSpeed>1.0;end_if\n'));
+  // not editor.action.formatDocument: it does nothing while the window has no focus
+  const fmt = new vscode.WorkspaceEdit();
+  fmt.set(fdoc.uri, await vscode.commands.executeCommand<vscode.TextEdit[]>('vscode.executeFormatDocumentProvider', fdoc.uri, { tabSize: 4, insertSpaces: true }));
+  assert.ok(await vscode.workspace.applyEdit(fmt), 'format edits applied');
+  assert.ok(fdoc.getText().includes('IF bEnable THEN\n    bEnable = fSpeed > 1.0; END_IF\n'.replace(/\n/g, fdoc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n')), 'document formatted');
+  assert.ok(await fdoc.save(), 'formatted view saved');
+  assert.ok((await fs.readFile(path, 'utf8')).includes('bEnable = fSpeed > 1.0; END_IF'), 'formatted code is in the XML');
+  await new Promise(r => setTimeout(r, 1500));
+  assert.ok(vscode.languages.getDiagnostics(fdoc.uri).some(d => d.code === 'no-effect-statement'), 'code rule reported');
   // project tree: the workspace model finds the fixture solutions and loose library project
   const model = await vscode.commands.executeCommand<{ units: { id: string; group: string }[] }>('iecode.refresh');
   assert.deepEqual(model.units.map(u => `${u.group}:${u.id}`).sort(),

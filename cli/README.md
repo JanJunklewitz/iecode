@@ -5,7 +5,7 @@ protect projects, talk to targets over ADS. Made for developer machines and CI.
 
 - **Windows + TwinCAT XAE (4024 / 4026)** for everything that drives the XAE shell or ADS.
 - **Any OS** for the file-based commands: `info`, `io links | diff`, `ads symbols | diff`, `lib list | info | update | outdated | installed | restore --dry-run`,
-  `ws list | graph | build --dry-run | release --no-save`, `clean --artifacts`.
+  `ws list | graph | build --dry-run | release --no-save`, `clean --artifacts`, `format`, `lint`.
 - Every command supports `--json` (one JSON document on stdout) and returns [stable exit codes](#exit-codes).
 
 ## Commands
@@ -40,6 +40,8 @@ protect projects, talk to targets over ADS. Made for developer machines and CI.
 | `ws release <library> [--bump major\|minor\|patch\|<ver>] [--update-dependents] [--include-pinned] [--no-save]` | Bump the library version, save + install it, set the new version in the projects that use it | XAE (`--no-save`: files) |
 | `io links [tsproj\|sln\|folder] [--at <ref>] [--csv <file>\|-] [--full] [--yaml]` | Active IO links (variable ↔ channel) of TwinCAT projects, from the `.tsproj` and the `.xti` files it references; working copy or any git commit. Archived links (`<UnrestoredVarLinks>`) are not listed. `--yaml` shows them as a hardware tree (device › box › terminal › channel) as YAML. The CSV (UTF-8 with BOM; `-` = only the CSV on stdout, without BOM) and the `--json` result split each link: `Project` (path relative to the given folder), `Device`, `BoxPath`, `Box`, `BoxType`, `Channel`, `Entry`, `EntryIndex` and `DataType` (from the PDO entry; stable when TwinCAT renames the entry), `Direction` (PLC view), `PlcProject`, `PlcTask`, `PlcSymbol`, `Size`, `OffsVariable`, `OffsIo`; the first four CSV columns stay `Variable;IO;Attributes;File` | files + git |
 | `io diff [path] --from <ref> [--to <ref>] [--csv <file>\|-] [--fail-on-change]` | Compare IO links between two versions: added, removed, moved (other channel), changed (size / offsets). `--fail-on-change` exits with 18 for CI checks | files + git |
+| `format [paths…] [--check] [--diff]` | Format the Structured Text in object files in place (see [Format and lint](#format-and-lint)). `--check` writes nothing and exits with 21 when a file is not formatted; `--diff` writes nothing and shows the changed lines. A section that cannot be formatted is reported and left as it is, the rest is formatted, and the exit code is 1 | files |
+| `lint [paths…] [--rule <id>=<level>]… [--fail-on error\|warning\|info\|never]` | Check object files: XML structure and Structured Text rules. Exits with 22 when there is a finding of the `--fail-on` level (default `error`) or worse. `-v` also lists infos and hints | files |
 | `target state\|run\|config [-t <netid>]` | TwinCAT runtime state, restart in run mode, switch to config mode | ADS |
 | `ads read <symbol> [-t] [--port 851]` / `ads write <symbol> <value>` | Read / write PLC variables | ADS |
 | `ads serve [-t <netid>] [--port 851]` | Live values for tools: JSON requests on stdin, JSON events and replies on stdout, until stdin closes (see [Live values](#live-values)) | ADS |
@@ -82,6 +84,36 @@ iecode build MachineX.sln
 iecode ads symbols MachineX.sln --plc PLC1 --members --save PLC1.ads-interface.json
 iecode ads diff MachineX.sln --plc PLC1 --against PLC1.ads-interface.json --fail-on-change
 ```
+
+### Format and lint
+
+`paths` are object files (`.TcPOU`, `.TcDUT`, `.TcGVL`, `.TcIO`), folders, `.plcproj` or `.sln`; the default is the current folder.
+Neither command needs TwinCAT, so both run on a Linux CI runner:
+
+```bash
+iecode format                          # format everything below the current folder
+iecode format --check                  # CI: exit code 21 when something is not formatted
+iecode lint --fail-on warning          # CI: exit code 22 on errors and warnings
+iecode lint --rule case-without-else=off --rule real-equality=error
+```
+
+The formatter changes whitespace, blank lines and keyword case, nothing else; it never wraps or joins lines. Files that are
+already formatted stay byte-identical. The VS Code extension gives the same result. The `LineIds` of a changed
+implementation are removed from the XML, as on every edit in the extension's ST view.
+
+Settings come from the nearest `.iecode.json` in the folder of the file or above it, for the CLI and the editor alike:
+
+```json
+{
+  "format": { "indent": "auto", "alignDeclarations": true, "uppercaseKeywords": true },
+  "lint": { "rules": { "case-without-else": "off" }, "namingPrefixes": { "FUNCTION_BLOCK": "FB_" } }
+}
+```
+
+`--rule` wins over the file. The [extension README](../extension/README.md#formatter-and-linter) lists the Structured Text rules, the `indent`
+values and the comments that switch off formatting or a finding. The structure rules are `xml-parse`, `merge-conflict`, `guid-format`, `guid-unique`, `name-mismatch`,
+`file-name-mismatch`, `member-structure`, `lineids-orphan` and `naming-prefix`. The object-oriented rules (signatures, FINAL, ABSTRACT)
+need all files of a workspace and exist only in the extension.
 
 ### ADS interface without a running PLC
 
@@ -206,6 +238,8 @@ analysis finding (`SAxxxx`); the exit code stays 10.
 | 18 | IO links changed (`io diff --fail-on-change`) |
 | 19 | ADS interface changed (`ads diff --fail-on-change`) |
 | 20 | Command needs Windows with TwinCAT |
+| 21 | Files need formatting (`format --check`) |
+| 22 | Lint findings (`lint`, level set by `--fail-on`) |
 | 99 | Unexpected error |
 | 130 | Cancelled / confirmation needed (`--yes`) |
 
